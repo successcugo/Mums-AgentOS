@@ -1,0 +1,570 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Core Primitives (Zero-Trust, Verified Identity, Strict Bounds)
+    // -------------------------------------------------------------------------
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        request.auth.token.email == 'mercy.ugochukwu@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isBoundedString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isOptionalBoundedString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isValidStringList(listVal, maxItems) {
+      return listVal is list && listVal.size() <= maxItems && (listVal.size() == 0 || listVal[0] is string);
+    }
+
+    function isValidOptionalStringList(data, key, maxItems) {
+      return !(key in data) || isValidStringList(data[key], maxItems);
+    }
+
+    function hasImmutableBase() {
+      return incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+    }
+
+    function hasFreshTimestamps(data) {
+      return data.createdAt == request.time && data.updatedAt == request.time;
+    }
+
+    // -------------------------------------------------------------------------
+    // Entity Validation Blueprints (Called on BOTH create and update)
+    // -------------------------------------------------------------------------
+    function isValidUserProfile(data) {
+      return data.uid is string && data.uid == request.auth.uid
+        && isValidId(data.uid)
+        && isBoundedString(data.displayName, 1, 120)
+        && data.role in ['owner', 'operator', 'viewer']
+        && isOptionalBoundedString(data, 'activeWorkspaceId', 128)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivateInfo(data) {
+      return data.uid is string && data.uid == request.auth.uid
+        && isValidId(data.uid)
+        && isBoundedString(data.email, 3, 200)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWorkspace(data) {
+      return data.ownerId == request.auth.uid
+        && isValidId(data.ownerId)
+        && isBoundedString(data.name, 1, 120)
+        && isOptionalBoundedString(data, 'description', 500)
+        && data.mode in ['demo', 'live']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProject(data) {
+      return data.ownerId == request.auth.uid
+        && isValidId(data.workspaceId)
+        && isBoundedString(data.name, 1, 120)
+        && data.category in ['editorial', 'media', 'commerce', 'research', 'finance', 'operations']
+        && isOptionalBoundedString(data, 'summary', 600)
+        && data.activeSpecVersion is int && data.activeSpecVersion >= 1 && data.activeSpecVersion <= 999
+        && data.status in ['active', 'paused', 'archived']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProjectSpec(data) {
+      return data.ownerId == request.auth.uid
+        && isValidId(data.workspaceId)
+        && isValidId(data.projectId)
+        && data.version is int && data.version >= 1 && data.version <= 999
+        && isBoundedString(data.title, 1, 160)
+        && isOptionalBoundedString(data, 'audience', 400)
+        && isOptionalBoundedString(data, 'brandRules', 2000)
+        && isOptionalBoundedString(data, 'contentInstructions', 2000)
+        && isOptionalBoundedString(data, 'prohibitedClaims', 1200)
+        && isOptionalBoundedString(data, 'approvalRequirements', 1000)
+        && isOptionalBoundedString(data, 'outputTemplate', 1200)
+        && data.isActive is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAgent(data) {
+      return data.ownerId == request.auth.uid
+        && isValidId(data.workspaceId)
+        && isBoundedString(data.name, 1, 120)
+        && isBoundedString(data.provider, 1, 80)
+        && data.protocol in ['mcp', 'a2a', 'internal']
+        && isOptionalBoundedString(data, 'role', 160)
+        && data.status in ['active', 'paused', 'revoked']
+        && isValidOptionalStringList(data, 'projectIds', 30)
+        && isValidOptionalStringList(data, 'scopes', 40)
+        && data.maxRiskLevel is int && data.maxRiskLevel >= 1 && data.maxRiskLevel <= 4
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMcpServer(data) {
+      return data.ownerId == request.auth.uid
+        && isValidId(data.workspaceId)
+        && isBoundedString(data.name, 1, 120)
+        && isOptionalBoundedString(data, 'provider', 80)
+        && isBoundedString(data.endpointUrl, 8, 400)
+        && data.authType in ['oauth2_pkce', 'bearer_token', 'api_key', 'none_demo']
+        && data.status in ['not_configured', 'demo', 'awaiting_auth', 'connected', 'error', 'reauth_required', 'revoked']
+        && (!('discoveredTools' in data) || (data.discoveredTools is list && data.discoveredTools.size() <= 60))
+        && isValidOptionalStringList(data, 'enabledTools', 60)
+        && isValidOptionalStringList(data, 'grantedScopes', 40)
+        && isOptionalBoundedString(data, 'lastTestedAt', 64)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidConnector(data) {
+      return data.ownerId == request.auth.uid
+        && isValidId(data.workspaceId)
+        && isValidId(data.providerId)
+        && isBoundedString(data.providerName, 1, 120)
+        && data.authMethod in ['oauth2_pkce', 'oauth2', 'api_key', 'app_password', 'service_account', 'mcp_only', 'unavailable']
+        && data.status in ['not_configured', 'demo', 'awaiting_auth', 'connected', 'error', 'reauth_required', 'revoked']
+        && isOptionalBoundedString(data, 'accountLabel', 160)
+        && isValidOptionalStringList(data, 'scopes', 40)
+        && isValidOptionalStringList(data, 'projectIds', 30)
+        && isOptionalBoundedString(data, 'lastVerifiedAt', 64)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidOAuthGrant(data) {
+      return data.ownerId == request.auth.uid
+        && isValidId(data.workspaceId)
+        && isBoundedString(data.clientId, 1, 128)
+        && isBoundedString(data.clientName, 1, 120)
+        && isOptionalBoundedString(data, 'provider', 80)
+        && isValidOptionalStringList(data, 'projectIds', 30)
+        && isValidOptionalStringList(data, 'scopes', 40)
+        && data.mode in ['demo', 'live']
+        && data.status in ['active', 'revoked', 'expired']
+        && isOptionalBoundedString(data, 'expiresAt', 64)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWorkflow(data) {
+      return data.ownerId == request.auth.uid
+        && isValidId(data.workspaceId)
+        && isValidId(data.projectId)
+        && isBoundedString(data.name, 1, 140)
+        && data.triggerType in ['manual', 'external_scheduler', 'callback', 'approval_event']
+        && isOptionalBoundedString(data, 'assignedAgentId', 128)
+        && (!('steps' in data) || (data.steps is list && data.steps.size() <= 20))
+        && (!('requiresApproval' in data) || data.requiresApproval is bool)
+        && data.status in ['active', 'paused', 'draft']
+        && (!('runCount' in data) || (data.runCount is int && data.runCount >= 0 && data.runCount <= 1000000))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTask(data) {
+      return data.ownerId == request.auth.uid
+        && isValidId(data.workspaceId)
+        && isValidId(data.projectId)
+        && isBoundedString(data.title, 1, 180)
+        && isOptionalBoundedString(data, 'objective', 1200)
+        && (!('specVersion' in data) || (data.specVersion is int && data.specVersion >= 1 && data.specVersion <= 999))
+        && isOptionalBoundedString(data, 'assignedAgentId', 128)
+        && isValidOptionalStringList(data, 'allowedTools', 30)
+        && data.riskLevel is int && data.riskLevel >= 1 && data.riskLevel <= 4
+        && data.status in ['queued', 'in_progress', 'awaiting_approval', 'completed', 'failed', 'cancelled']
+        && isOptionalBoundedString(data, 'idempotencyKey', 128)
+        && isOptionalBoundedString(data, 'deliverableSummary', 1200)
+        && isOptionalBoundedString(data, 'deliverableUrl', 400)
+        && isOptionalBoundedString(data, 'deadline', 64)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidApproval(data) {
+      return data.ownerId == request.auth.uid
+        && isValidId(data.workspaceId)
+        && isValidId(data.projectId)
+        && isBoundedString(data.toolName, 1, 120)
+        && isBoundedString(data.summary, 1, 300)
+        && isBoundedString(data.requestedByAgent, 1, 120)
+        && data.riskLevel is int && data.riskLevel >= 1 && data.riskLevel <= 4
+        && isOptionalBoundedString(data, 'payloadPreview', 1500)
+        && isBoundedString(data.payloadHash, 8, 128)
+        && data.mode in ['demo', 'live']
+        && data.status in ['pending', 'approved', 'rejected', 'executed']
+        && isOptionalBoundedString(data, 'decisionNote', 500)
+        && isOptionalBoundedString(data, 'decidedBy', 128)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidKnowledgeItem(data) {
+      return data.ownerId == request.auth.uid
+        && isValidId(data.workspaceId)
+        && isValidId(data.projectId)
+        && isBoundedString(data.title, 1, 180)
+        && data.kind in ['reference', 'policy', 'template', 'research']
+        && isOptionalBoundedString(data, 'summary', 1600)
+        && isOptionalBoundedString(data, 'sourceUrl', 400)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCalendarItem(data) {
+      return data.ownerId == request.auth.uid
+        && isValidId(data.workspaceId)
+        && isValidId(data.projectId)
+        && isBoundedString(data.title, 1, 180)
+        && data.channel in ['wordpress', 'youtube', 'email', 'commerce', 'social']
+        && isBoundedString(data.scheduledDate, 8, 32)
+        && data.status in ['idea', 'draft', 'in_review', 'approved', 'published_demo']
+        && isOptionalBoundedString(data, 'ownerAgent', 120)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAssetRecord(data) {
+      return data.ownerId == request.auth.uid
+        && isValidId(data.workspaceId)
+        && isValidId(data.projectId)
+        && isBoundedString(data.name, 1, 180)
+        && data.assetType in ['document', 'image', 'video', 'audio', 'dataset', 'link']
+        && isOptionalBoundedString(data, 'externalUrl', 500)
+        && isOptionalBoundedString(data, 'provider', 80)
+        && isOptionalBoundedString(data, 'notes', 500)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAuditEvent(data) {
+      return data.ownerId == request.auth.uid
+        && isValidId(data.workspaceId)
+        && isOptionalBoundedString(data, 'projectId', 128)
+        && isBoundedString(data.actor, 1, 120)
+        && isBoundedString(data.action, 1, 120)
+        && isBoundedString(data.domain, 1, 64)
+        && data.riskLevel is int && data.riskLevel >= 1 && data.riskLevel <= 4
+        && data.outcome in ['allowed', 'blocked', 'approval_required', 'demo_executed', 'error']
+        && isOptionalBoundedString(data, 'details', 600)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidWorkspaceConfig(data) {
+      return data.ownerId == request.auth.uid
+        && isValidId(data.workspaceId)
+        && isOptionalBoundedString(data, 'appBaseUrl', 400)
+        && isOptionalBoundedString(data, 'allowedOrigins', 600)
+        && data.agentosMode in ['demo', 'live']
+        && isOptionalBoundedString(data, 'oauthIssuer', 400)
+        && isOptionalBoundedString(data, 'mcpResourceUri', 400)
+        && isOptionalBoundedString(data, 'firebaseProjectId', 128)
+        && isOptionalBoundedString(data, 'woocommerceStoreUrl', 400)
+        && isOptionalBoundedString(data, 'uptimeMonitorUrl', 400)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // -------------------------------------------------------------------------
+    // Collection Match Blocks (Every collection in firebase-blueprint.json)
+    // -------------------------------------------------------------------------
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow create: if isVerified() && isValidId(userId) && isOwner(userId)
+        && isValidUserProfile(incoming())
+        && incoming().keys().hasAll(['uid', 'displayName', 'role', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['uid', 'displayName', 'role', 'activeWorkspaceId', 'createdAt', 'updatedAt'])
+        && incoming().role == 'owner'
+        && hasFreshTimestamps(incoming());
+      allow update: if isVerified() && isValidId(userId) && isOwner(userId)
+        && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'activeWorkspaceId', 'updatedAt']);
+      allow delete: if false;
+
+      match /private/{docId} {
+        allow get: if isValidId(userId) && isValidId(docId) && (isOwner(userId) || isAdmin());
+        allow create: if isVerified() && isValidId(userId) && isValidId(docId) && isOwner(userId)
+          && isValidUserPrivateInfo(incoming())
+          && incoming().keys().hasAll(['uid', 'email', 'updatedAt'])
+          && incoming().keys().hasOnly(['uid', 'email', 'updatedAt'])
+          && incoming().updatedAt == request.time;
+        allow update: if isVerified() && isValidId(userId) && isValidId(docId) && isOwner(userId)
+          && isValidUserPrivateInfo(incoming())
+          && incoming().uid == existing().uid
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'updatedAt']);
+        allow delete: if false;
+      }
+    }
+
+    match /workspaces/{workspaceId} {
+      allow get: if isValidId(workspaceId) && (isOwner(existing().ownerId) || isAdmin());
+      allow list: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerified() && isValidId(workspaceId) && isValidWorkspace(incoming())
+        && incoming().keys().hasAll(['ownerId', 'name', 'mode', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'name', 'description', 'mode', 'createdAt', 'updatedAt'])
+        && hasFreshTimestamps(incoming());
+      allow update: if isVerified() && isValidId(workspaceId) && isValidWorkspace(incoming())
+        && (isOwner(existing().ownerId) || isAdmin())
+        && hasImmutableBase()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'mode', 'updatedAt']);
+      allow delete: if isVerified() && isValidId(workspaceId) && (isOwner(existing().ownerId) || isAdmin());
+    }
+
+    match /projects/{projectId} {
+      allow get: if isValidId(projectId) && (isOwner(existing().ownerId) || isAdmin());
+      allow list: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerified() && isValidId(projectId) && isValidProject(incoming())
+        && incoming().keys().hasAll(['ownerId', 'workspaceId', 'name', 'category', 'activeSpecVersion', 'status', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'workspaceId', 'name', 'category', 'summary', 'activeSpecVersion', 'status', 'createdAt', 'updatedAt'])
+        && hasFreshTimestamps(incoming());
+      allow update: if isVerified() && isValidId(projectId) && isValidProject(incoming())
+        && (isOwner(existing().ownerId) || isAdmin())
+        && hasImmutableBase()
+        && incoming().workspaceId == existing().workspaceId
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category', 'summary', 'activeSpecVersion', 'status', 'updatedAt']);
+      allow delete: if isVerified() && isValidId(projectId) && (isOwner(existing().ownerId) || isAdmin());
+    }
+
+    match /projectSpecs/{specId} {
+      allow get: if isValidId(specId) && (isOwner(existing().ownerId) || isAdmin());
+      allow list: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerified() && isValidId(specId) && isValidProjectSpec(incoming())
+        && incoming().keys().hasAll(['ownerId', 'workspaceId', 'projectId', 'version', 'title', 'isActive', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'workspaceId', 'projectId', 'version', 'title', 'audience', 'brandRules', 'contentInstructions', 'prohibitedClaims', 'approvalRequirements', 'outputTemplate', 'isActive', 'createdAt', 'updatedAt'])
+        && hasFreshTimestamps(incoming());
+      allow update: if isVerified() && isValidId(specId) && isValidProjectSpec(incoming())
+        && (isOwner(existing().ownerId) || isAdmin())
+        && hasImmutableBase()
+        && incoming().projectId == existing().projectId
+        && incoming().workspaceId == existing().workspaceId
+        && incoming().diff(existing()).affectedKeys().hasOnly(['isActive', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /agents/{agentId} {
+      allow get: if isValidId(agentId) && (isOwner(existing().ownerId) || isAdmin());
+      allow list: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerified() && isValidId(agentId) && isValidAgent(incoming())
+        && incoming().keys().hasAll(['ownerId', 'workspaceId', 'name', 'provider', 'protocol', 'status', 'maxRiskLevel', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'workspaceId', 'name', 'provider', 'protocol', 'role', 'status', 'projectIds', 'scopes', 'maxRiskLevel', 'createdAt', 'updatedAt'])
+        && hasFreshTimestamps(incoming());
+      allow update: if isVerified() && isValidId(agentId) && isValidAgent(incoming())
+        && (isOwner(existing().ownerId) || isAdmin())
+        && hasImmutableBase()
+        && incoming().workspaceId == existing().workspaceId
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'provider', 'protocol', 'role', 'status', 'projectIds', 'scopes', 'maxRiskLevel', 'updatedAt']);
+      allow delete: if isVerified() && isValidId(agentId) && (isOwner(existing().ownerId) || isAdmin());
+    }
+
+    match /mcpServers/{serverId} {
+      allow get: if isValidId(serverId) && (isOwner(existing().ownerId) || isAdmin());
+      allow list: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerified() && isValidId(serverId) && isValidMcpServer(incoming())
+        && incoming().keys().hasAll(['ownerId', 'workspaceId', 'name', 'endpointUrl', 'authType', 'status', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'workspaceId', 'name', 'provider', 'endpointUrl', 'authType', 'status', 'discoveredTools', 'enabledTools', 'grantedScopes', 'lastTestedAt', 'createdAt', 'updatedAt'])
+        && hasFreshTimestamps(incoming());
+      allow update: if isVerified() && isValidId(serverId) && isValidMcpServer(incoming())
+        && (isOwner(existing().ownerId) || isAdmin())
+        && hasImmutableBase()
+        && incoming().workspaceId == existing().workspaceId
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'provider', 'endpointUrl', 'authType', 'status', 'discoveredTools', 'enabledTools', 'grantedScopes', 'lastTestedAt', 'updatedAt']);
+      allow delete: if isVerified() && isValidId(serverId) && (isOwner(existing().ownerId) || isAdmin());
+    }
+
+    match /connectors/{connectorId} {
+      allow get: if isValidId(connectorId) && (isOwner(existing().ownerId) || isAdmin());
+      allow list: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerified() && isValidId(connectorId) && isValidConnector(incoming())
+        && incoming().keys().hasAll(['ownerId', 'workspaceId', 'providerId', 'providerName', 'authMethod', 'status', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'workspaceId', 'providerId', 'providerName', 'authMethod', 'status', 'accountLabel', 'scopes', 'projectIds', 'lastVerifiedAt', 'createdAt', 'updatedAt'])
+        && hasFreshTimestamps(incoming());
+      allow update: if isVerified() && isValidId(connectorId) && isValidConnector(incoming())
+        && (isOwner(existing().ownerId) || isAdmin())
+        && hasImmutableBase()
+        && incoming().workspaceId == existing().workspaceId
+        && incoming().providerId == existing().providerId
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'accountLabel', 'scopes', 'projectIds', 'lastVerifiedAt', 'updatedAt']);
+      allow delete: if isVerified() && isValidId(connectorId) && (isOwner(existing().ownerId) || isAdmin());
+    }
+
+    match /oauthGrants/{grantId} {
+      allow get: if isValidId(grantId) && (isOwner(existing().ownerId) || isAdmin());
+      allow list: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerified() && isValidId(grantId) && isValidOAuthGrant(incoming())
+        && incoming().keys().hasAll(['ownerId', 'workspaceId', 'clientId', 'clientName', 'mode', 'status', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'workspaceId', 'clientId', 'clientName', 'provider', 'projectIds', 'scopes', 'mode', 'status', 'expiresAt', 'createdAt', 'updatedAt'])
+        && hasFreshTimestamps(incoming());
+      allow update: if isVerified() && isValidId(grantId) && isValidOAuthGrant(incoming())
+        && (isOwner(existing().ownerId) || isAdmin())
+        && hasImmutableBase()
+        && incoming().workspaceId == existing().workspaceId
+        && incoming().clientId == existing().clientId
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'scopes', 'projectIds', 'expiresAt', 'updatedAt']);
+      allow delete: if isVerified() && isValidId(grantId) && (isOwner(existing().ownerId) || isAdmin());
+    }
+
+    match /workflows/{workflowId} {
+      allow get: if isValidId(workflowId) && (isOwner(existing().ownerId) || isAdmin());
+      allow list: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerified() && isValidId(workflowId) && isValidWorkflow(incoming())
+        && incoming().keys().hasAll(['ownerId', 'workspaceId', 'projectId', 'name', 'triggerType', 'status', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'workspaceId', 'projectId', 'name', 'triggerType', 'assignedAgentId', 'steps', 'requiresApproval', 'status', 'runCount', 'createdAt', 'updatedAt'])
+        && hasFreshTimestamps(incoming());
+      allow update: if isVerified() && isValidId(workflowId) && isValidWorkflow(incoming())
+        && (isOwner(existing().ownerId) || isAdmin())
+        && hasImmutableBase()
+        && incoming().workspaceId == existing().workspaceId
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'triggerType', 'assignedAgentId', 'steps', 'requiresApproval', 'status', 'runCount', 'updatedAt']);
+      allow delete: if isVerified() && isValidId(workflowId) && (isOwner(existing().ownerId) || isAdmin());
+    }
+
+    match /tasks/{taskId} {
+      allow get: if isValidId(taskId) && (isOwner(existing().ownerId) || isAdmin());
+      allow list: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerified() && isValidId(taskId) && isValidTask(incoming())
+        && incoming().keys().hasAll(['ownerId', 'workspaceId', 'projectId', 'title', 'riskLevel', 'status', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'workspaceId', 'projectId', 'title', 'objective', 'specVersion', 'assignedAgentId', 'allowedTools', 'riskLevel', 'status', 'idempotencyKey', 'deliverableSummary', 'deliverableUrl', 'deadline', 'createdAt', 'updatedAt'])
+        && hasFreshTimestamps(incoming());
+      allow update: if isVerified() && isValidId(taskId) && isValidTask(incoming())
+        && (isOwner(existing().ownerId) || isAdmin())
+        && hasImmutableBase()
+        && (existing().status != 'completed' || isAdmin())
+        && incoming().workspaceId == existing().workspaceId
+        && incoming().projectId == existing().projectId
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'assignedAgentId', 'deliverableSummary', 'deliverableUrl', 'deadline', 'objective', 'updatedAt']);
+      allow delete: if isVerified() && isValidId(taskId) && (isOwner(existing().ownerId) || isAdmin());
+    }
+
+    match /approvals/{approvalId} {
+      allow get: if isValidId(approvalId) && (isOwner(existing().ownerId) || isAdmin());
+      allow list: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerified() && isValidId(approvalId) && isValidApproval(incoming())
+        && incoming().keys().hasAll(['ownerId', 'workspaceId', 'projectId', 'toolName', 'summary', 'requestedByAgent', 'riskLevel', 'payloadHash', 'mode', 'status', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'workspaceId', 'projectId', 'toolName', 'summary', 'requestedByAgent', 'riskLevel', 'payloadPreview', 'payloadHash', 'mode', 'status', 'decisionNote', 'decidedBy', 'createdAt', 'updatedAt'])
+        && incoming().status == 'pending'
+        && hasFreshTimestamps(incoming());
+      allow update: if isVerified() && isValidId(approvalId) && isValidApproval(incoming())
+        && (isOwner(existing().ownerId) || isAdmin())
+        && hasImmutableBase()
+        && (existing().status != 'executed' || isAdmin())
+        && incoming().payloadHash == existing().payloadHash
+        && incoming().workspaceId == existing().workspaceId
+        && incoming().projectId == existing().projectId
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'decisionNote', 'decidedBy', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /knowledgeItems/{itemId} {
+      allow get: if isValidId(itemId) && (isOwner(existing().ownerId) || isAdmin());
+      allow list: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerified() && isValidId(itemId) && isValidKnowledgeItem(incoming())
+        && incoming().keys().hasAll(['ownerId', 'workspaceId', 'projectId', 'title', 'kind', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'workspaceId', 'projectId', 'title', 'kind', 'summary', 'sourceUrl', 'createdAt', 'updatedAt'])
+        && hasFreshTimestamps(incoming());
+      allow update: if isVerified() && isValidId(itemId) && isValidKnowledgeItem(incoming())
+        && (isOwner(existing().ownerId) || isAdmin())
+        && hasImmutableBase()
+        && incoming().workspaceId == existing().workspaceId
+        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'kind', 'summary', 'sourceUrl', 'updatedAt']);
+      allow delete: if isVerified() && isValidId(itemId) && (isOwner(existing().ownerId) || isAdmin());
+    }
+
+    match /calendarItems/{itemId} {
+      allow get: if isValidId(itemId) && (isOwner(existing().ownerId) || isAdmin());
+      allow list: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerified() && isValidId(itemId) && isValidCalendarItem(incoming())
+        && incoming().keys().hasAll(['ownerId', 'workspaceId', 'projectId', 'title', 'channel', 'scheduledDate', 'status', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'workspaceId', 'projectId', 'title', 'channel', 'scheduledDate', 'status', 'ownerAgent', 'createdAt', 'updatedAt'])
+        && hasFreshTimestamps(incoming());
+      allow update: if isVerified() && isValidId(itemId) && isValidCalendarItem(incoming())
+        && (isOwner(existing().ownerId) || isAdmin())
+        && hasImmutableBase()
+        && incoming().workspaceId == existing().workspaceId
+        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'channel', 'scheduledDate', 'status', 'ownerAgent', 'updatedAt']);
+      allow delete: if isVerified() && isValidId(itemId) && (isOwner(existing().ownerId) || isAdmin());
+    }
+
+    match /assets/{assetId} {
+      allow get: if isValidId(assetId) && (isOwner(existing().ownerId) || isAdmin());
+      allow list: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerified() && isValidId(assetId) && isValidAssetRecord(incoming())
+        && incoming().keys().hasAll(['ownerId', 'workspaceId', 'projectId', 'name', 'assetType', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'workspaceId', 'projectId', 'name', 'assetType', 'externalUrl', 'provider', 'notes', 'createdAt', 'updatedAt'])
+        && hasFreshTimestamps(incoming());
+      allow update: if isVerified() && isValidId(assetId) && isValidAssetRecord(incoming())
+        && (isOwner(existing().ownerId) || isAdmin())
+        && hasImmutableBase()
+        && incoming().workspaceId == existing().workspaceId
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'assetType', 'externalUrl', 'provider', 'notes', 'updatedAt']);
+      allow delete: if isVerified() && isValidId(assetId) && (isOwner(existing().ownerId) || isAdmin());
+    }
+
+    match /auditEvents/{eventId} {
+      allow get: if isValidId(eventId) && (isOwner(existing().ownerId) || isAdmin());
+      allow list: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerified() && isValidId(eventId) && isValidAuditEvent(incoming())
+        && incoming().keys().hasAll(['ownerId', 'workspaceId', 'actor', 'action', 'domain', 'riskLevel', 'outcome', 'createdAt'])
+        && incoming().keys().hasOnly(['ownerId', 'workspaceId', 'projectId', 'actor', 'action', 'domain', 'riskLevel', 'outcome', 'details', 'createdAt'])
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /workspaceConfigs/{configId} {
+      allow get: if isValidId(configId) && (isOwner(existing().ownerId) || isAdmin());
+      allow list: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerified() && isValidId(configId) && isValidWorkspaceConfig(incoming())
+        && incoming().keys().hasAll(['ownerId', 'workspaceId', 'agentosMode', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'workspaceId', 'appBaseUrl', 'allowedOrigins', 'agentosMode', 'oauthIssuer', 'mcpResourceUri', 'firebaseProjectId', 'woocommerceStoreUrl', 'uptimeMonitorUrl', 'createdAt', 'updatedAt'])
+        && hasFreshTimestamps(incoming());
+      allow update: if isVerified() && isValidId(configId) && isValidWorkspaceConfig(incoming())
+        && (isOwner(existing().ownerId) || isAdmin())
+        && hasImmutableBase()
+        && incoming().workspaceId == existing().workspaceId
+        && incoming().diff(existing()).affectedKeys().hasOnly(['appBaseUrl', 'allowedOrigins', 'agentosMode', 'oauthIssuer', 'mcpResourceUri', 'firebaseProjectId', 'woocommerceStoreUrl', 'uptimeMonitorUrl', 'updatedAt']);
+      allow delete: if isVerified() && isValidId(configId) && (isOwner(existing().ownerId) || isAdmin());
+    }
+  }
+}

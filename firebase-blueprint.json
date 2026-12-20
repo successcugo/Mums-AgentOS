@@ -1,0 +1,391 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Public workspace profile without PII (email isolated under /users/{userId}/private/info).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["owner", "operator", "viewer"] },
+        "activeWorkspaceId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "role", "createdAt", "updatedAt"]
+    },
+    "UserPrivateInfo": {
+      "title": "UserPrivateInfo",
+      "description": "Isolated PII document accessible strictly to the owning user or verified admin.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 200 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "updatedAt"]
+    },
+    "Workspace": {
+      "title": "Workspace",
+      "description": "Top-level enterprise tenant container isolating businesses, projects, grants, and audit records.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 500 },
+        "mode": { "type": "string", "enum": ["demo", "live"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "mode", "createdAt", "updatedAt"]
+    },
+    "Project": {
+      "title": "Project",
+      "description": "Isolated business, brand, or channel inside a workspace.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "category": { "type": "string", "enum": ["editorial", "media", "commerce", "research", "finance", "operations"] },
+        "summary": { "type": "string", "maxLength": 600 },
+        "activeSpecVersion": { "type": "integer" },
+        "status": { "type": "string", "enum": ["active", "paused", "archived"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "workspaceId", "name", "category", "status", "activeSpecVersion", "createdAt", "updatedAt"]
+    },
+    "ProjectSpec": {
+      "title": "ProjectSpec",
+      "description": "Versioned operating constitution isolated to a single project.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "projectId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "version": { "type": "integer" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "audience": { "type": "string", "maxLength": 400 },
+        "brandRules": { "type": "string", "maxLength": 2000 },
+        "contentInstructions": { "type": "string", "maxLength": 2000 },
+        "prohibitedClaims": { "type": "string", "maxLength": 1200 },
+        "approvalRequirements": { "type": "string", "maxLength": 1000 },
+        "outputTemplate": { "type": "string", "maxLength": 1200 },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "workspaceId", "projectId", "version", "title", "isActive", "createdAt", "updatedAt"]
+    },
+    "Agent": {
+      "title": "Agent",
+      "description": "Registered internal or external AI agent operating via MCP or A2A adapter.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "provider": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "protocol": { "type": "string", "enum": ["mcp", "a2a", "internal"] },
+        "role": { "type": "string", "maxLength": 160 },
+        "status": { "type": "string", "enum": ["active", "paused", "revoked"] },
+        "projectIds": { "type": "array" },
+        "scopes": { "type": "array" },
+        "maxRiskLevel": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "workspaceId", "name", "provider", "protocol", "status", "maxRiskLevel", "createdAt", "updatedAt"]
+    },
+    "McpServer": {
+      "title": "McpServer",
+      "description": "Outbound remote MCP server registration with reviewed and enabled tool permissions.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "provider": { "type": "string", "maxLength": 80 },
+        "endpointUrl": { "type": "string", "minLength": 8, "maxLength": 400 },
+        "authType": { "type": "string", "enum": ["oauth2_pkce", "bearer_token", "api_key", "none_demo"] },
+        "status": { "type": "string", "enum": ["not_configured", "demo", "awaiting_auth", "connected", "error", "reauth_required", "revoked"] },
+        "discoveredTools": { "type": "array" },
+        "enabledTools": { "type": "array" },
+        "grantedScopes": { "type": "array" },
+        "lastTestedAt": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "workspaceId", "name", "endpointUrl", "authType", "status", "createdAt", "updatedAt"]
+    },
+    "Connector": {
+      "title": "Connector",
+      "description": "External business service integration metadata (no raw secrets or tokens stored here).",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "providerId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "providerName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "authMethod": { "type": "string", "enum": ["oauth2_pkce", "oauth2", "api_key", "app_password", "service_account", "mcp_only", "unavailable"] },
+        "status": { "type": "string", "enum": ["not_configured", "demo", "awaiting_auth", "connected", "error", "reauth_required", "revoked"] },
+        "accountLabel": { "type": "string", "maxLength": 160 },
+        "scopes": { "type": "array" },
+        "projectIds": { "type": "array" },
+        "lastVerifiedAt": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "workspaceId", "providerId", "providerName", "authMethod", "status", "createdAt", "updatedAt"]
+    },
+    "OAuthGrant": {
+      "title": "OAuthGrant",
+      "description": "Inbound OAuth authorization grant metadata issued to an external agent client.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "clientId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "clientName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "provider": { "type": "string", "maxLength": 80 },
+        "projectIds": { "type": "array" },
+        "scopes": { "type": "array" },
+        "mode": { "type": "string", "enum": ["demo", "live"] },
+        "status": { "type": "string", "enum": ["active", "revoked", "expired"] },
+        "expiresAt": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "workspaceId", "clientId", "clientName", "mode", "status", "createdAt", "updatedAt"]
+    },
+    "Workflow": {
+      "title": "Workflow",
+      "description": "Reusable multi-step enterprise workflow definition.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "projectId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "triggerType": { "type": "string", "enum": ["manual", "external_scheduler", "callback", "approval_event"] },
+        "assignedAgentId": { "type": "string", "maxLength": 128 },
+        "steps": { "type": "array" },
+        "requiresApproval": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["active", "paused", "draft"] },
+        "runCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "workspaceId", "projectId", "name", "triggerType", "status", "createdAt", "updatedAt"]
+    },
+    "Task": {
+      "title": "Task",
+      "description": "Durable agent delegation contract and execution result record.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "projectId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "objective": { "type": "string", "maxLength": 1200 },
+        "specVersion": { "type": "integer" },
+        "assignedAgentId": { "type": "string", "maxLength": 128 },
+        "allowedTools": { "type": "array" },
+        "riskLevel": { "type": "integer" },
+        "status": { "type": "string", "enum": ["queued", "in_progress", "awaiting_approval", "completed", "failed", "cancelled"] },
+        "idempotencyKey": { "type": "string", "maxLength": 128 },
+        "deliverableSummary": { "type": "string", "maxLength": 1200 },
+        "deliverableUrl": { "type": "string", "maxLength": 400 },
+        "deadline": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "workspaceId", "projectId", "title", "riskLevel", "status", "createdAt", "updatedAt"]
+    },
+    "ApprovalRequest": {
+      "title": "ApprovalRequest",
+      "description": "Level 3/4 human approval request bound to an exact SHA-256 action payload hash.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "projectId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "toolName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "summary": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "requestedByAgent": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "riskLevel": { "type": "integer" },
+        "payloadPreview": { "type": "string", "maxLength": 1500 },
+        "payloadHash": { "type": "string", "minLength": 8, "maxLength": 128 },
+        "mode": { "type": "string", "enum": ["demo", "live"] },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected", "executed"] },
+        "decisionNote": { "type": "string", "maxLength": 500 },
+        "decidedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "workspaceId", "projectId", "toolName", "summary", "requestedByAgent", "riskLevel", "payloadHash", "mode", "status", "createdAt", "updatedAt"]
+    },
+    "KnowledgeItem": {
+      "title": "KnowledgeItem",
+      "description": "Project-isolated knowledge vault reference entry.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "projectId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "kind": { "type": "string", "enum": ["reference", "policy", "template", "research"] },
+        "summary": { "type": "string", "maxLength": 1600 },
+        "sourceUrl": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "workspaceId", "projectId", "title", "kind", "createdAt", "updatedAt"]
+    },
+    "CalendarItem": {
+      "title": "CalendarItem",
+      "description": "Content calendar publication schedule record.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "projectId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "channel": { "type": "string", "enum": ["wordpress", "youtube", "email", "commerce", "social"] },
+        "scheduledDate": { "type": "string", "minLength": 8, "maxLength": 32 },
+        "status": { "type": "string", "enum": ["idea", "draft", "in_review", "approved", "published_demo"] },
+        "ownerAgent": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "workspaceId", "projectId", "title", "channel", "scheduledDate", "status", "createdAt", "updatedAt"]
+    },
+    "AssetRecord": {
+      "title": "AssetRecord",
+      "description": "External URL and metadata asset record (avoids requiring paid Firebase Storage buckets).",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "projectId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "assetType": { "type": "string", "enum": ["document", "image", "video", "audio", "dataset", "link"] },
+        "externalUrl": { "type": "string", "maxLength": 500 },
+        "provider": { "type": "string", "maxLength": 80 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "workspaceId", "projectId", "name", "assetType", "createdAt", "updatedAt"]
+    },
+    "AuditEvent": {
+      "title": "AuditEvent",
+      "description": "Immutable PII-redacted enterprise execution and authorization audit log entry.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "projectId": { "type": "string", "maxLength": 128 },
+        "actor": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "action": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "domain": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "riskLevel": { "type": "integer" },
+        "outcome": { "type": "string", "enum": ["allowed", "blocked", "approval_required", "demo_executed", "error"] },
+        "details": { "type": "string", "maxLength": 600 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "workspaceId", "actor", "action", "domain", "riskLevel", "outcome", "createdAt"]
+    },
+    "WorkspaceConfig": {
+      "title": "WorkspaceConfig",
+      "description": "Non-secret deployment, endpoint, and integration metadata editable from the dashboard (strictly excludes API keys, private keys, and OAuth secrets).",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "appBaseUrl": { "type": "string", "maxLength": 400 },
+        "allowedOrigins": { "type": "string", "maxLength": 600 },
+        "agentosMode": { "type": "string", "enum": ["demo", "live"] },
+        "oauthIssuer": { "type": "string", "maxLength": 400 },
+        "mcpResourceUri": { "type": "string", "maxLength": 400 },
+        "firebaseProjectId": { "type": "string", "maxLength": 128 },
+        "woocommerceStoreUrl": { "type": "string", "maxLength": 400 },
+        "uptimeMonitorUrl": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "workspaceId", "agentosMode", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Public workspace profile per authenticated user (PII excluded)."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivateInfo" },
+      "description": "Private PII subcollection isolated strictly to the owning user."
+    },
+    "/workspaces/{workspaceId}": {
+      "schema": { "$ref": "#/entities/Workspace" },
+      "description": "Enterprise tenant workspaces owned by authenticated users."
+    },
+    "/projects/{projectId}": {
+      "schema": { "$ref": "#/entities/Project" },
+      "description": "Business, brand, and channel projects isolated by ownerId and workspaceId."
+    },
+    "/projectSpecs/{specId}": {
+      "schema": { "$ref": "#/entities/ProjectSpec" },
+      "description": "Versioned operating constitutions isolated by projectId and ownerId."
+    },
+    "/agents/{agentId}": {
+      "schema": { "$ref": "#/entities/Agent" },
+      "description": "Registered AI agents with bounded project and scope assignments."
+    },
+    "/mcpServers/{serverId}": {
+      "schema": { "$ref": "#/entities/McpServer" },
+      "description": "Outbound remote MCP server registrations and reviewed tool lists."
+    },
+    "/connectors/{connectorId}": {
+      "schema": { "$ref": "#/entities/Connector" },
+      "description": "External business service connection metadata without raw tokens."
+    },
+    "/oauthGrants/{grantId}": {
+      "schema": { "$ref": "#/entities/OAuthGrant" },
+      "description": "Inbound agent OAuth consent grants without raw secret tokens."
+    },
+    "/workflows/{workflowId}": {
+      "schema": { "$ref": "#/entities/Workflow" },
+      "description": "Reusable enterprise automation workflow definitions."
+    },
+    "/tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/Task" },
+      "description": "Durable agent delegation contracts and result summaries."
+    },
+    "/approvals/{approvalId}": {
+      "schema": { "$ref": "#/entities/ApprovalRequest" },
+      "description": "Payload-bound Level 3/4 human approval requests."
+    },
+    "/knowledgeItems/{itemId}": {
+      "schema": { "$ref": "#/entities/KnowledgeItem" },
+      "description": "Project-isolated Knowledge Vault references."
+    },
+    "/calendarItems/{itemId}": {
+      "schema": { "$ref": "#/entities/CalendarItem" },
+      "description": "Cross-brand Content Calendar items."
+    },
+    "/assets/{assetId}": {
+      "schema": { "$ref": "#/entities/AssetRecord" },
+      "description": "External URL and metadata records for enterprise assets."
+    },
+    "/auditEvents/{eventId}": {
+      "schema": { "$ref": "#/entities/AuditEvent" },
+      "description": "Append-only PII-redacted execution and authorization audit events."
+    },
+    "/workspaceConfigs/{configId}": {
+      "schema": { "$ref": "#/entities/WorkspaceConfig" },
+      "description": "Non-secret deployment, URL, and operational metadata editable per workspace owner."
+    }
+  }
+}

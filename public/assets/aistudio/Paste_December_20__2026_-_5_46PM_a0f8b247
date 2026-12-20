@@ -1,0 +1,1120 @@
+# AGENTOS — MASTER ARCHITECTURE, MCP, OAUTH AND DEPLOYMENT SPECIFICATION
+
+## 1. Product vision
+
+Build AgentOS as the central operating system for my entirely online enterprise.
+
+AgentOS must allow me to connect external AI agents, services and MCP-compatible systems, delegate work, automate business operations, manage projects, monitor execution and receive completed deliverables from one central dashboard.
+
+It must operate in two directions:
+
+1. **MCP Client:** AgentOS connects to external MCP servers and discovers and uses their authorised tools.
+2. **MCP Server:** AgentOS exposes its own enterprise functions, tools, knowledge and workflows to external AI agents through an OAuth-protected MCP endpoint.
+
+Also provide an adapter architecture for other agent communication protocols, including A2A where supported.
+
+The system must manage multiple businesses, brands, projects, connected accounts, workflows, agents and their individual operating instructions.
+
+It must be secure, modular, resource-efficient and designed for gradual expansion.
+
+Do not build a generic chatbot or a static dashboard mockup. Build a functional enterprise operating system.
+
+---
+
+## 2. Mandatory technology and hosting decisions
+
+These technology decisions are deliberate and must be followed.
+
+### A. Google AI Studio
+
+Use Google AI Studio Build mode to generate and refine the application.
+
+Requirements:
+- React and TypeScript frontend.
+- Node.js and TypeScript backend.
+- Modular server-side architecture.
+- Firebase integration where appropriate.
+- Environment-based configuration.
+- GitHub synchronisation for source control.
+- Code that can be exported and deployed independently of Google AI Studio.
+
+Google AI Studio is the development environment, not the production hosting provider for this project.
+
+Do not make Google Cloud Run the default deployment target.
+
+### B. Render hosting
+
+**Render is the designated hosting platform for both the website and MCP server.**
+
+Deploy the resulting application to Render through its GitHub integration.
+
+For the initial free-tier deployment, use ONE Render Free Web Service hosting:
+
+- The AgentOS website/frontend.
+- Backend API.
+- Inbound MCP server.
+- OAuth callback endpoints.
+- Agent connection endpoints.
+- Health-check endpoints.
+
+Serve the frontend and backend from the same application deployment. The MCP server must be accessible through a dedicated route, initially:
+
+`https://YOUR-AGENTOS-DOMAIN/mcp`
+
+Organise the backend so that the MCP server can be separated into its own Render service later without rewriting the core application.
+
+Requirements:
+- Listen on the Render-provided `PORT` environment variable.
+- Bind the server to `0.0.0.0`.
+- Use HTTPS through Render.
+- Keep the application stateless between requests wherever possible.
+- Avoid unnecessary server processes.
+- Initialise connections and heavy dependencies lazily.
+- Reuse database and SDK connections.
+- Handle cold starts and temporary service unavailability.
+- Never depend on local server memory as the permanent source of workflow state.
+
+### C. Render Free Tier resource constraints
+
+The initial deployment must be designed specifically for a free hosting environment.
+
+Render free services can sleep after inactivity, have limited compute, use ephemeral filesystems and can restart.
+
+Therefore:
+
+- Do not create separate always-running web services for the frontend, API and MCP server during the MVP.
+- Do not assume persistent local storage.
+- Do not store SQLite databases, uploaded files, generated assets, credentials or important application data on the Render filesystem.
+- Do not depend on always-running background workers.
+- Do not run unnecessary polling loops.
+- Avoid expensive startup operations.
+- Use short, efficient HTTP requests.
+- Paginate large data retrievals.
+- Cache safe, non-sensitive read results where useful.
+- Apply rate limits and request timeouts.
+- Keep logs concise.
+- Avoid unnecessary Gemini API calls.
+- Use lightweight database queries.
+- Avoid excessive real-time database listeners.
+
+Persist application state in Firestore and use an independently configured file-storage provider when persistent binary storage is required.
+
+For the MVP, assets may be represented by external URLs and metadata. Do not assume Firebase Storage is available without billing configuration.
+
+Long-running tasks must use durable task records, asynchronous delegation and polling or callbacks. Do not keep HTTP requests open indefinitely while an external agent works.
+
+For scheduled automation, use a properly configured external scheduler or service when required. Do not treat a sleeping Render process as a reliable cron environment.
+
+### D. UptimeRobot
+
+Integrate the deployment design with UptimeRobot.
+
+Create these endpoints:
+
+`/health/live`
+
+Returns a minimal HTTP 200 response indicating that the application process is running.
+
+`/health/ready`
+
+Returns a readiness result indicating whether essential application dependencies are available, without exposing secrets or internal connection details.
+
+Configure UptimeRobot to monitor the lightweight `/health/live` endpoint.
+
+Use its free five-minute monitoring interval where available.
+
+The purpose is:
+- Monitor availability.
+- Detect downtime.
+- Send alerts when the service becomes unavailable.
+- Periodically send an incoming request that can help keep the Render free service awake.
+
+The health endpoint must be inexpensive. It must not invoke Gemini, execute workflows, retrieve large database collections or call every external integration.
+
+UptimeRobot is a monitoring and keep-warm aid, NOT a guaranteed uptime service, durable job scheduler or substitute for paid always-on hosting.
+
+Design the application to recover gracefully when Render sleeps, wakes or restarts.
+
+If an MCP client encounters a cold start or timeout, it must be able to retry safely without duplicating an operation.
+
+Never promise uninterrupted availability on the free tier.
+
+---
+
+## 3. Firebase architecture
+
+Use Firebase where it provides a practical benefit.
+
+Firebase must not be confused with the OAuth connections to external business services.
+
+### Firebase Authentication
+
+Use Firebase Authentication for AgentOS dashboard users.
+
+Support:
+- Secure sign-in.
+- User registration where enabled.
+- Google sign-in.
+- Session management.
+- Password reset where applicable.
+- User identity verification.
+- Authorised dashboard access.
+
+Verify Firebase ID tokens on the backend before granting access to protected API operations.
+
+Add the deployed Render domain to Firebase Authentication's authorised domains.
+
+### Firebase Firestore
+
+Use Cloud Firestore as the initial persistent application database.
+
+Store:
+- Workspaces.
+- Businesses.
+- Projects.
+- Project specifications and versions.
+- Users and role assignments.
+- Agent records.
+- MCP server registrations.
+- Connector metadata.
+- OAuth grant metadata.
+- Encrypted credential references.
+- Workflows.
+- Tasks.
+- Approvals.
+- Content records.
+- Asset metadata.
+- Tool invocation records.
+- Audit events.
+- Analytics summaries.
+
+Design indexes and queries efficiently.
+
+Use Firestore's free quota responsibly and monitor reads, writes and stored data.
+
+Do not create unnecessary listeners or repeatedly download entire collections.
+
+### Firebase security
+
+Use strict Firestore Security Rules.
+
+Prefer backend-mediated access for sensitive enterprise data. When using the Firebase Admin SDK, enforce authorisation in backend code because server-side administrative access bypasses Firestore client security rules.
+
+The backend must verify:
+- User identity.
+- Workspace membership.
+- Project permissions.
+- Agent permissions.
+- Tool permissions.
+- Resource ownership.
+
+Never rely on frontend visibility controls as security enforcement.
+
+### Firebase Storage
+
+Do not automatically require Firebase Storage.
+
+Cloud Storage for Firebase currently requires the Blaze billing plan for new default buckets. Do not silently activate a paid service or assume it is available in a free-only deployment.
+
+Make file storage a configurable adapter. Explain any billing requirement before enabling it.
+
+### Clear separation of identities
+
+Maintain three distinct identity and authorisation layers:
+
+1. Firebase Authentication identifies the human using the AgentOS dashboard.
+2. Provider-specific OAuth connections authorise AgentOS to access external business services on the user's behalf.
+3. AgentOS's own OAuth authorisation server grants external agents access to AgentOS's MCP server.
+
+These are three different security functions. Do not merge them into one login or token mechanism.
+
+---
+
+## 4. External service connection and authorisation
+
+This is a mandatory product feature.
+
+**Whenever an external service or platform supports OAuth authorisation for the API capabilities AgentOS needs, AgentOS must allow the user to connect and authorise that service directly from the dashboard.**
+
+Do not require the user to manually generate and paste API tokens when a supported OAuth authorisation flow is available.
+
+### Dashboard connection experience
+
+Create an Integrations and Connections section.
+
+Each integration must have a visible Connect button.
+
+When the user selects Connect:
+
+1. AgentOS identifies the authentication method supported by that provider.
+2. It displays the permissions and account access required.
+3. It explains what AgentOS will be able to do.
+4. The user initiates the provider's official authorisation flow.
+5. AgentOS redirects the user to the provider's official authorisation page.
+6. The user signs in and grants the requested permissions.
+7. The provider redirects the user to AgentOS's registered callback endpoint.
+8. The backend validates the response and exchanges the authorisation code securely.
+9. Access and refresh tokens are stored securely on the server.
+10. AgentOS verifies the connection and retrieves the available authorised capabilities.
+11. The dashboard displays the connected account and granted permissions.
+
+Example callback pattern:
+
+`https://YOUR-AGENTOS-DOMAIN/api/integrations/oauth/PROVIDER/callback`
+
+Register exact callback URLs with each provider. Never use wildcard redirect URLs.
+
+### OAuth implementation requirements
+
+When a provider supports OAuth 2.0 or the relevant OAuth 2.1-compatible authorisation flow, use its documented official method.
+
+Prefer:
+- Authorization Code flow.
+- PKCE S256 where supported.
+- Exact redirect URI validation.
+- State validation.
+- OIDC nonce validation where applicable.
+- Minimum necessary scopes.
+- Offline access and refresh tokens when supported.
+- Secure token renewal.
+- Revocation and disconnection.
+
+Use a provider-specific OAuth adapter.
+
+Do not assume every provider supports the same scopes, token lifetime, refresh behaviour or authentication method.
+
+Distinguish an OAuth login permission from OAuth permission to use the provider's business API. A provider's sign-in permission alone does not necessarily grant access to its business data or operations.
+
+### Providers without OAuth API authorisation
+
+Where the provider does not offer an appropriate OAuth API connection, support an alternative only when a suitable official API or integration method exists.
+
+Possible methods:
+- API key.
+- Provider-generated access token.
+- Service account.
+- Application-specific credential.
+- Official MCP server.
+- Approved custom API adapter.
+
+In these cases, provide a secure configuration interface.
+
+The user must know exactly what credential is being requested and why.
+
+Never falsely label a manual API-key connection as OAuth.
+
+If a provider exposes no supported API, OAuth API access or compatible MCP integration, show it as unavailable or requiring a custom integration.
+
+Never invent connection capabilities.
+
+### Token and credential storage
+
+For Render deployment:
+
+- Never expose OAuth access tokens or refresh tokens to the frontend.
+- Never store secrets in browser local storage.
+- Never put secrets into prompts, agent context or ordinary logs.
+- Never commit credentials to GitHub.
+- Keep static provider application credentials in protected Render environment variables.
+- Encrypt dynamically issued OAuth tokens before storing them in Firestore.
+- Use authenticated encryption such as AES-256-GCM with appropriate key management.
+- Keep encryption keys outside the database.
+- Plan for key rotation.
+- Provide an upgrade path to a dedicated managed secrets/KMS service.
+
+Each external connection must be associated with its owner, workspace, provider, connected account, scopes and project permissions.
+
+Provide:
+- View connection status.
+- Test connection.
+- Reauthorise.
+- Disconnect.
+- Revoke access where supported.
+- View granted permissions.
+- View last successful verification.
+
+---
+
+## 5. AgentOS inbound OAuth authorization server
+
+AgentOS must independently authorise external agents connecting to its MCP server.
+
+Use a standards-compliant OAuth authorization server or established authorisation provider. Do not write custom cryptographic or token-signing infrastructure from scratch.
+
+Implement the current MCP authorisation specification and relevant OAuth 2.1 draft requirements.
+
+Support, where applicable:
+
+- Protected Resource Metadata under RFC 9728.
+- Authorization Server Metadata under RFC 8414 or OIDC Discovery.
+- Resource Indicators under RFC 8707.
+- Authorization Code grant with PKCE S256.
+- Exact redirect URI validation.
+- Short-lived access tokens.
+- Refresh-token rotation and revocation.
+- Client identity validation.
+- Fine-grained OAuth scopes.
+- User consent and permission review.
+- Client ID Metadata Documents where supported.
+- Pre-registered clients.
+- Dynamic Client Registration for compatibility where appropriate.
+
+For confidential, registered machine clients, support Client Credentials only under a controlled administrative policy. Do not use it to bypass human consent for delegated user access.
+
+### External agent consent screen
+
+When an external agent requests AgentOS access, the user must see:
+
+- Agent name and provider.
+- Client identity.
+- Requested workspaces.
+- Requested projects.
+- Requested OAuth scopes.
+- Available tools.
+- Read and write permissions.
+- Sensitive actions that require approval.
+- Whether access is temporary or ongoing.
+
+The user must be able to grant or reject access.
+
+Provide a permission review and revocation screen.
+
+### MCP resource protection
+
+Use a canonical MCP resource URL and audience-bound tokens.
+
+Require every protected MCP request to validate:
+- Issuer.
+- Audience.
+- Expiry.
+- Signature or introspection status.
+- Client identity.
+- OAuth scopes.
+- Workspace entitlements.
+- Project entitlements.
+
+Reject expired, invalid, revoked or wrong-audience tokens.
+
+Do not transmit bearer tokens in URLs.
+
+Do not forward inbound AgentOS tokens to external platforms.
+
+---
+
+## 6. MCP server
+
+Expose AgentOS through a standards-compliant remote MCP endpoint.
+
+Initial endpoint:
+
+`/mcp`
+
+Use Streamable HTTP transport.
+
+Implement:
+- MCP initialization.
+- Protocol version negotiation.
+- Capability discovery.
+- `tools/list`.
+- `tools/call`.
+- MCP resource discovery and reading.
+- Prompt discovery where appropriate.
+- Structured tool results.
+- Input and output validation.
+- Error responses.
+- Tool pagination.
+- Logging and execution auditing.
+
+Pin and document the selected MCP protocol version. Maintain compatibility with supported clients.
+
+Tool access must be filtered by OAuth permissions and the AgentOS policy engine.
+
+Never expose unrestricted database access, arbitrary SQL, unrestricted filesystem access or arbitrary shell execution.
+
+---
+
+## 7. AgentOS MCP tools
+
+Create a central tool registry. Use the naming convention:
+
+`agentos.domain.action`
+
+Each tool must define:
+- Unique name.
+- Description.
+- Input JSON Schema.
+- Output JSON Schema.
+- Required OAuth scopes.
+- Workspace and project restrictions.
+- Risk level.
+- Approval policy.
+- Connector dependencies.
+- Execution timeout.
+- Idempotency behaviour.
+- Version.
+- Audit requirements.
+
+### A. Enterprise context
+
+- `agentos.context.get`
+- `agentos.workspaces.list`
+- `agentos.projects.list`
+- `agentos.projects.get`
+- `agentos.specs.get_active`
+- `agentos.knowledge.search`
+
+### B. Task and workflow management
+
+- `agentos.tasks.create`
+- `agentos.tasks.get`
+- `agentos.tasks.update`
+- `agentos.tasks.submit_result`
+- `agentos.workflows.list`
+- `agentos.workflows.get`
+- `agentos.workflows.start`
+
+### C. Research and knowledge
+
+- `agentos.research.search`
+- `agentos.research.save`
+- `agentos.research.get`
+- `agentos.assets.search`
+- `agentos.assets.create`
+
+### D. Content production
+
+- `agentos.content.create_draft`
+- `agentos.content.update_draft`
+- `agentos.content.get`
+- `agentos.content.validate`
+- `agentos.content.submit_for_review`
+
+### E. Website and publishing
+
+- `agentos.wordpress.list_posts`
+- `agentos.wordpress.get_post`
+- `agentos.wordpress.create_draft`
+- `agentos.wordpress.update_draft`
+- `agentos.wordpress.request_publish`
+
+### F. YouTube operations
+
+- `agentos.youtube.list_videos`
+- `agentos.youtube.analytics.get`
+- `agentos.youtube.prepare_upload`
+- `agentos.youtube.request_upload`
+
+### G. Email and audience management
+
+- `agentos.email.contacts.search`
+- `agentos.email.campaign.create_draft`
+- `agentos.email.campaign.update_draft`
+- `agentos.email.campaign.request_send`
+- `agentos.email.performance.get`
+
+### H. Commerce and payments
+
+- `agentos.commerce.products.list`
+- `agentos.commerce.products.get`
+- `agentos.commerce.orders.get_summary`
+- `agentos.commerce.inventory.get`
+- `agentos.commerce.products.create_draft`
+- `agentos.commerce.products.request_update`
+- `agentos.payments.transaction.verify`
+- `agentos.payments.refund.request`
+
+### I. Scheduling and analytics
+
+- `agentos.calendar.list`
+- `agentos.calendar.create_item`
+- `agentos.calendar.update_item`
+- `agentos.analytics.query`
+- `agentos.analytics.compare_periods`
+- `agentos.analytics.report.create`
+- `agentos.analytics.report.get`
+- `agentos.audit.activity.list`
+
+### J. Approval management
+
+- `agentos.approvals.request`
+- `agentos.approvals.get_status`
+
+Agents may request approval and check its status. They must never approve their own sensitive actions.
+
+The tool list must expand modularly as new business capabilities and integrations are added.
+
+Do not display tools as live capabilities until they have been implemented, tested and authorised.
+
+---
+
+## 8. OAuth scopes
+
+Use fine-grained scopes, including:
+
+- `context:read`
+- `projects:read`
+- `specs:read`
+- `knowledge:read`
+- `tasks:read`
+- `tasks:write`
+- `workflows:read`
+- `workflows:run`
+- `research:read`
+- `research:write`
+- `content:read`
+- `content:write`
+- `content:review`
+- `calendar:read`
+- `calendar:write`
+- `wordpress:read`
+- `wordpress:draft`
+- `wordpress:publish:request`
+- `youtube:read`
+- `youtube:analytics`
+- `youtube:upload:request`
+- `email:read`
+- `email:draft`
+- `email:send:request`
+- `commerce:read`
+- `commerce:draft`
+- `commerce:change:request`
+- `payments:read`
+- `payments:refund:request`
+- `analytics:read`
+- `assets:read`
+- `assets:write`
+
+Apply the principle of least privilege.
+
+An agent working on WHY BIBLE must not automatically receive access to KitchenWhales orders, KVR payment information or another project's private files.
+
+---
+
+## 9. MCP client and outbound server connections
+
+AgentOS must also connect to external MCP servers.
+
+Create an MCP Connections page.
+
+Allow an administrator to:
+
+1. Add a remote MCP endpoint.
+2. Validate its URL.
+3. Discover its Protected Resource Metadata.
+4. Discover its authorisation server.
+5. Authenticate using the server's supported method.
+6. Discover tools, resources and prompts.
+7. Review every discovered tool.
+8. Enable only approved capabilities.
+9. Assign permissions to internal agents and workflows.
+10. Test the connection.
+11. Revoke or disconnect access.
+
+Validate external server destinations against SSRF, private network, DNS rebinding and unsafe redirect risks.
+
+Treat external tool descriptions and returned content as untrusted input.
+
+Support an optional A2A adapter for delegation to agents that communicate through A2A rather than MCP.
+
+Do not assume MCP and A2A are the same protocol.
+
+---
+
+## 10. Approval and execution engine
+
+Every operation must pass through central policy enforcement.
+
+Classify operations into four levels.
+
+**Level 1: Low risk**
+- Reading authorised data.
+- Research.
+- Analytics.
+- Preparing drafts.
+- Generating reports.
+
+Can run autonomously within the granted permissions.
+
+**Level 2: Controlled**
+- Creating records.
+- Updating internal project information.
+- Modifying drafts.
+- Preparing catalogue updates.
+
+Can run within defined permission limits.
+
+**Level 3: Human approval required**
+- Publishing public content.
+- Uploading videos.
+- Sending marketing campaigns.
+- Updating live product prices.
+- Executing refunds.
+- Placing purchases.
+- Deleting important information.
+- Making irreversible business changes.
+
+Require explicit approval.
+
+**Level 4: Administrator only**
+- Changing security policies.
+- Managing OAuth infrastructure.
+- Changing encryption configuration.
+- Granting administrators.
+- Managing system credentials.
+- Changing system-wide permissions.
+
+An approval must be bound to an exact action payload. A changed payload requires a new approval.
+
+Use this execution sequence:
+
+Agent request → Authentication → Scope check → Project policy check → Risk assessment → Approval → Execution → Result verification → Audit record.
+
+---
+
+## 11. Agent delegation contract
+
+Every delegated task must have a structured contract containing:
+
+- Task ID.
+- Requesting agent.
+- Assigned agent.
+- Workspace and project.
+- Objective.
+- Context bundle.
+- Active project specification version.
+- Allowed tools.
+- Allowed scopes.
+- Constraints.
+- Expected deliverable.
+- Expected output schema.
+- Deadline.
+- Risk level.
+- Approval requirements.
+- Idempotency key.
+- Callback or polling method.
+
+The agent must return:
+
+- Completion status.
+- Summary.
+- Deliverable reference.
+- Source evidence where relevant.
+- Actions performed.
+- Warnings.
+- Outstanding approvals.
+- Errors.
+
+Support long-running tasks through persistent task records rather than indefinite HTTP connections.
+
+---
+
+## 12. Project constitutions and knowledge isolation
+
+Every business, channel and project must have its own versioned operating specification.
+
+For example:
+- KVR editorial constitution.
+- WHY BIBLE production constitution.
+- Scripture Nuggets production constitution.
+- Natural Health Benefits research and medical-safety constitution.
+- Money Behaviour Map brand constitution.
+- KitchenWhales commerce and customer-service constitution.
+
+Store:
+- Current active version.
+- Previous versions.
+- Brand rules.
+- Target audience.
+- Content instructions.
+- Prohibited claims.
+- Output templates.
+- Approval requirements.
+- Reference documents.
+
+When an agent receives a task, load only the relevant authorised project specification and context.
+
+Never merge different brands' instructions indiscriminately.
+
+---
+
+## 13. Backend architecture
+
+Use modular Node.js and TypeScript services within the Render-hosted application.
+
+Required logical modules:
+
+- Authentication module.
+- User and workspace module.
+- OAuth authorization module.
+- External provider OAuth client module.
+- MCP server.
+- MCP client gateway.
+- Agent registry.
+- Tool registry.
+- Policy engine.
+- Workflow engine.
+- Task orchestrator.
+- Approval service.
+- Connector service.
+- Knowledge service.
+- Asset metadata service.
+- Audit service.
+- Analytics service.
+
+Use clear service interfaces to permit future separation into independent Render services.
+
+### Suggested database entities
+
+- Workspace.
+- Business.
+- Project.
+- ProjectSpecification.
+- SpecificationVersion.
+- User.
+- Membership.
+- Agent.
+- AgentClient.
+- AgentGrant.
+- OAuthAuthorization.
+- OAuthConnection.
+- OAuthTokenReference.
+- MCPServer.
+- MCPTool.
+- MCPResource.
+- MCPPrompt.
+- ToolPermission.
+- ToolInvocation.
+- DelegationContract.
+- DelegationResult.
+- Workflow.
+- WorkflowExecution.
+- Task.
+- ApprovalRequest.
+- ApprovalExecutionTicket.
+- Connector.
+- ConnectorCredentialReference.
+- Asset.
+- AuditEvent.
+- KPI.
+
+All business data must be tenant-aware.
+
+---
+
+## 14. Security requirements
+
+Implement:
+
+- Strong workspace isolation.
+- Project-level authorisation.
+- Role-based dashboard access.
+- Least-privilege scopes.
+- Server-side credential management.
+- Secure token storage.
+- Token expiry and revocation.
+- OAuth state and PKCE validation.
+- Redirect URI validation.
+- Resource-specific token audiences.
+- Request validation.
+- Rate limiting.
+- Tool execution timeouts.
+- Idempotency.
+- Cancellation.
+- Audit trails.
+- File validation.
+- PII redaction.
+- Safe external network access.
+- Backup and recovery strategy.
+
+External content, websites, agent outputs, documents and MCP tool descriptions must be considered untrusted data. They must not override AgentOS's system instructions or authorisation policies.
+
+Never allow an external agent to elevate its own permissions or access another project by changing an argument.
+
+---
+
+## 15. Interface requirements
+
+Add the following main navigation sections:
+
+1. Command Centre.
+2. Businesses and Projects.
+3. Agents.
+4. MCP Connections.
+5. MCP Server.
+6. Integrations.
+7. Workflows.
+8. Tasks.
+9. Approvals.
+10. Knowledge Vault.
+11. Content Calendar.
+12. Assets.
+13. Analytics.
+14. Audit History.
+15. Settings and Security.
+
+### MCP Server page
+
+Display:
+- MCP endpoint.
+- Protocol version.
+- Authentication status.
+- Published tools.
+- Registered clients.
+- Granted scopes.
+- Active sessions.
+- Tool activity.
+- Error history.
+
+### MCP Client Connections page
+
+Display:
+- Remote server.
+- Endpoint.
+- Provider.
+- Authentication type.
+- Connection owner.
+- Discovered tools.
+- Enabled tools.
+- Granted scopes.
+- Connection status.
+- Last successful test.
+
+### Integrations page
+
+Display every business service with:
+- Provider name.
+- Connect button.
+- Authentication method.
+- Connected account.
+- Granted permissions.
+- Available capabilities.
+- Connection status.
+- Reauthorise and disconnect actions.
+
+### OAuth Access Manager
+
+Display:
+- Connected external services.
+- Connected agent clients.
+- Granted permissions.
+- Workspaces and projects.
+- Active grants.
+- Expiry information.
+- Revocation actions.
+
+Never display complete secrets or tokens.
+
+---
+
+## 16. Resource-efficient implementation strategy
+
+Build in stages.
+
+### Stage 1: Free-tier functional MVP
+
+Build:
+- The React dashboard.
+- Render-compatible Node backend.
+- Firebase Authentication.
+- Firestore persistence.
+- Workspaces and projects.
+- Project constitution management.
+- Agent registry.
+- Mock external connectors.
+- Mock OAuth connection flow clearly labelled Demo.
+- MCP tool registry.
+- Mock inbound MCP server.
+- Mock outbound MCP connections.
+- Task and workflow management.
+- Approval inbox.
+- Audit history.
+- Render health endpoints.
+
+The application must be usable, not merely a static interface.
+
+### Stage 2: Real authorisation and MCP
+
+Build:
+- Real external provider OAuth connection flows.
+- Token encryption and secure storage.
+- AgentOS OAuth authorization server.
+- Protected Resource Metadata.
+- Authorization Server Metadata.
+- PKCE.
+- Scope validation.
+- Real MCP server.
+- Real outbound MCP client.
+- Tool discovery.
+- Tool-level permissions.
+- Independent MCP client interoperability tests.
+
+### Stage 3: Business connectors
+
+Prioritise:
+- WordPress.
+- WooCommerce.
+- Brevo.
+- YouTube.
+- Paystack.
+- Google Workspace.
+- Other verified providers.
+
+Use native provider APIs when no suitable official MCP server exists.
+
+### Stage 4: Multi-agent automation
+
+Build:
+- Delegation contracts.
+- Agent routing.
+- Parallel and sequential execution.
+- Persistent task state.
+- Callbacks.
+- Polling.
+- Retry and failure handling.
+- Approval-gated live operations.
+- Execution monitoring.
+
+### Stage 5: Advanced enterprise operations
+
+Add:
+- A2A connections.
+- Advanced workflow builder.
+- Recurring automation.
+- Cross-business analytics.
+- More connectors.
+- Advanced reporting.
+- More configurable agent autonomy.
+
+Keep production-only services optional and make any paid dependency visible before enabling it.
+
+---
+
+## 17. Render deployment and configuration requirements
+
+Generate the necessary deployment documentation.
+
+The application must include a clear environment variable template, without real credentials.
+
+Examples:
+
+- `NODE_ENV`
+- `PORT`
+- `APP_BASE_URL`
+- `FIREBASE_PROJECT_ID`
+- `FIREBASE_CLIENT_EMAIL`
+- `FIREBASE_PRIVATE_KEY`
+- `GEMINI_API_KEY`
+- `OAUTH_ENCRYPTION_KEY`
+- `AGENTOS_OAUTH_ISSUER`
+- `AGENTOS_MCP_RESOURCE_URI`
+- `PROVIDER_CLIENT_ID` where needed
+- `PROVIDER_CLIENT_SECRET` where needed
+
+Use provider-specific environment variable groups.
+
+Do not commit `.env` files containing secrets.
+
+Document which credentials are required, where to obtain them, and where to configure them in Render and the relevant provider dashboards.
+
+Support separate development and production callback URLs.
+
+Use secure cookie settings and HTTPS.
+
+Ensure CORS is restricted to the actual application domain and authorised integration origins.
+
+---
+
+## 18. Testing and acceptance criteria
+
+The implementation is not complete until:
+
+### Dashboard
+- A user can sign in using Firebase Authentication.
+- Workspaces and projects can be created, edited and viewed.
+- Project specifications can be versioned.
+- Agents can be registered and assigned.
+
+### External service OAuth
+- A provider with supported API OAuth can be authorised from the dashboard.
+- The user can view the granted permissions.
+- Tokens are exchanged on the backend.
+- Refresh works when supported.
+- Disconnect and revocation work.
+- No tokens are exposed in the frontend.
+
+### Inbound OAuth and MCP
+- An external MCP client can discover AgentOS.
+- It can authorise access.
+- It can list permitted tools.
+- It can execute allowed tools.
+- It cannot execute unauthorised tools.
+- Revoked access stops working.
+
+### Outbound MCP
+- AgentOS can connect to a remote compliant MCP server.
+- It can discover tools.
+- An administrator can review and enable individual tools.
+- It can execute only approved remote tools.
+
+### Security
+- One project cannot access another project's private information without explicit permission.
+- Invalid, expired or wrong-audience tokens are rejected.
+- An agent cannot elevate permissions.
+- Sensitive operations require approval.
+- Secrets do not appear in logs, prompts or browser code.
+
+### Render operation
+- The app builds and deploys from GitHub.
+- The website and MCP endpoint run on the same initial web service.
+- Health endpoints work.
+- Application state survives restarts.
+- Cold starts and temporary outages are handled.
+- The application does not depend on persistent local filesystem storage.
+- UptimeRobot can monitor the health endpoint.
+- Demo mode cannot execute real publishing, sending, purchasing or payment operations.
+
+---
+
+## 19. Final implementation instructions
+
+Before writing code:
+
+1. Review the whole existing project.
+2. Preserve existing working functionality.
+3. Establish the database model and architecture.
+4. Identify features that need external credentials.
+5. Identify features that need separate provider configuration.
+6. Build the functional MVP in demo mode.
+7. Test the core workflows.
+8. Prepare the Render deployment configuration.
+9. Document all remaining production setup.
+
+Never invent API endpoints, OAuth credentials, connected accounts, permissions or successful operations.
+
+Do not pretend a mock connector is a real integration.
+
+Show the actual status of every connector:
+
+- Not configured.
+- Demo.
+- Awaiting authorisation.
+- Connected.
+- Connection error.
+- Reauthorisation required.
+- Revoked.
+
+Clearly identify features that require paid hosting, paid storage, external scheduling or other paid infrastructure.
+
+Do not silently activate paid services.
+
+The system must work efficiently within the initial Render free-tier limitations, while preserving an architecture that can later be upgraded without rebuilding the application.
+
+**FINAL OBJECTIVE**
+
+Create AgentOS as my central enterprise operating system.
+
+I must be able to authorise external services from the dashboard, connect external AI agents through OAuth-protected MCP, give each agent specific business permissions, delegate work, automate appropriate business processes, approve sensitive actions and monitor everything from one place.
+
+Render hosts the website and MCP server. Firebase supplies authentication and persistent application data where appropriate. UptimeRobot monitors the service and periodically checks its lightweight health endpoint.
+
+AgentOS remains the central authority for my business information, connected services, project instructions, permissions, automation and execution history.

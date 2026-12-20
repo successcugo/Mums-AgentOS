@@ -1,0 +1,6 @@
+{
+  "name": "AgentOS",
+  "description": "Central enterprise operating system for managing online businesses, project constitutions, external service OAuth connections, bidirectional MCP servers, delegated AI agents, approvals, and Render-ready operations.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
