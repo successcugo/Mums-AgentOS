@@ -1,33 +1,24 @@
 services:
   - type: web
-    name: agentos
+    name: mums-agentos
     runtime: node
     plan: free
-    region: frankfurt
     buildCommand: npm install && npm run build
     startCommand: npm start
     healthCheckPath: /health/live
-    autoDeploy: true
     envVars:
       - key: NODE_ENV
         value: production
       - key: AGENTOS_MODE
-        value: demo
+        value: live
       - key: APP_BASE_URL
-        sync: false
+        value: https://mums-agentos.onrender.com
       - key: ALLOWED_ORIGINS
-        sync: false
+        value: https://mums-agentos.onrender.com
       - key: AGENTOS_OAUTH_ISSUER
-        sync: false
+        value: https://mums-agentos.onrender.com
       - key: AGENTOS_MCP_RESOURCE_URI
-        sync: false
+        value: https://mums-agentos.onrender.com/mcp
+      # Single master key encrypting all per-user Firestore credentials & signing OAuth 2.1 tokens
       - key: OAUTH_ENCRYPTION_KEY
         generateValue: true
-      - key: FIREBASE_PROJECT_ID
-        sync: false
-      - key: FIREBASE_CLIENT_EMAIL
-        sync: false
-      - key: FIREBASE_PRIVATE_KEY
-        sync: false
-      - key: GEMINI_API_KEY
-        sync: false

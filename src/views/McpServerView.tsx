@@ -13,6 +13,14 @@ import {
 import type { EnterpriseSnapshot, RuntimeInfo, ToolRegistryEntry } from '../types';
 import { logAuditEvent } from '../lib/dataService';
 
+interface RegisteredClientSummary {
+  clientId: string;
+  clientName: string;
+  redirectUris: string[];
+  tokenEndpointAuthMethod: string;
+  createdAt: string;
+}
+
 export function McpServerView({
   uid,
   workspaceId,
@@ -32,18 +40,16 @@ export function McpServerView({
 }) {
   const [search, setSearch] = useState('');
   const [domainFilter, setDomainFilter] = useState('all');
-  const [demoToken, setDemoToken] = useState('');
+  const [bearerToken, setBearerToken] = useState('');
   const [selectedTool, setSelectedTool] = useState(tools[0]?.name || 'agentos.context.get');
   const [selectedProjectId, setSelectedProjectId] = useState(data.projects[0]?.id || '');
-  const [grantedScopes, setGrantedScopes] = useState<string[]>([
-    'context:read',
-    'projects:read',
-    'specs:read',
-    'content:write',
-    'wordpress:publish:request',
-  ]);
   const [rpcOutput, setRpcOutput] = useState<string>('');
   const [testing, setTesting] = useState(false);
+  const [copiedUrl, setCopiedUrl] = useState<string | null>(null);
+  const [registeredClients, setRegisteredClients] = useState<RegisteredClientSummary[]>([]);
+
+  const mcpUrl = runtime?.mcpResourceUri || `${window.location.origin}/mcp`;
+  const issuerUrl = runtime?.oauthIssuer || window.location.origin;
 
   useEffect(() => {
     if (!selectedTool && tools[0]?.name) {
@@ -56,6 +62,32 @@ export function McpServerView({
       setSelectedProjectId(data.projects[0].id);
     }
   }, [data.projects, selectedProjectId]);
+
+  const loadClients = async () => {
+    try {
+      const resp = await fetch('/api/oauth/clients');
+      if (resp.ok) {
+        const json = (await resp.json()) as { clients?: RegisteredClientSummary[] };
+        setRegisteredClients(json.clients || []);
+      }
+    } catch {
+      // Ignore transient errors
+    }
+  };
+
+  useEffect(() => {
+    loadClients();
+  }, []);
+
+  const copyText = async (value: string, key: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedUrl(key);
+      window.setTimeout(() => setCopiedUrl(null), 2000);
+    } catch {
+      // Ignore clipboard failures
+    }
+  };
 
   const domains = useMemo(
     () => ['all', ...Array.from(new Set(tools.map((t) => t.domain)))],
@@ -75,41 +107,18 @@ export function McpServerView({
     });
   }, [tools, search, domainFilter]);
 
-  const handleMintDemoToken = async () => {
-    setTesting(true);
-    try {
-      const resp = await fetch('/api/oauth/demo-token', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          clientId: 'sandbox.inspector.client',
-          scopes: grantedScopes,
-          projectIds: selectedProjectId ? [selectedProjectId] : [],
-        }),
-      });
-      const json = await resp.json();
-      if (json.access_token) {
-        setDemoToken(json.access_token);
-        setRpcOutput(JSON.stringify({ minted: true, mode: 'demo', expires_in: json.expires_in, scope: json.scope }, null, 2));
-      } else {
-        setRpcOutput(JSON.stringify(json, null, 2));
-      }
-    } finally {
-      setTesting(false);
-    }
-  };
-
   const handleRevokeToken = async () => {
-    if (!demoToken) return;
+    if (!bearerToken.trim()) return;
     setTesting(true);
     try {
       const resp = await fetch('/api/oauth/revoke', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token: demoToken }),
+        body: JSON.stringify({ token: bearerToken.trim() }),
       });
       const json = await resp.json();
       setRpcOutput(JSON.stringify({ action: 'revoke', ...json }, null, 2));
+      setBearerToken('');
     } finally {
       setTesting(false);
     }
@@ -134,7 +143,7 @@ export function McpServerView({
               };
 
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (demoToken) headers['Authorization'] = `Bearer ${demoToken}`;
+      if (bearerToken.trim()) headers['Authorization'] = `Bearer ${bearerToken.trim()}`;
 
       const resp = await fetch('/mcp', {
         method: 'POST',
@@ -142,7 +151,7 @@ export function McpServerView({
         body: JSON.stringify(payload),
       });
       const json = await resp.json();
-      setRpcOutput(JSON.stringify(json, null, 2));
+      setRpcOutput(JSON.stringify({ httpStatus: resp.status, ...json }, null, 2));
 
       if (method === 'tools/call' && workspaceId) {
         const outcomeRaw = json?.result?.structuredContent?.outcome;
@@ -150,17 +159,17 @@ export function McpServerView({
           ownerId: uid,
           workspaceId,
           projectId: selectedProjectId || undefined,
-          actor: 'sandbox.inspector.client',
+          actor: 'dashboard.mcp.tester',
           action: selectedTool,
           domain: 'MCP Server',
           riskLevel: (json?.result?.structuredContent?.riskLevel || 1) as 1 | 2 | 3 | 4,
           outcome:
             outcomeRaw === 'approval_required'
               ? 'approval_required'
-              : outcomeRaw === 'demo_executed'
-                ? 'demo_executed'
+              : outcomeRaw === 'allowed'
+                ? 'allowed'
                 : 'blocked',
-          details: `Live /mcp JSON-RPC test (${resp.status}).`,
+          details: `Live /mcp JSON-RPC test (HTTP ${resp.status}).`,
         });
         await onReload();
       }
@@ -173,78 +182,134 @@ export function McpServerView({
     <div className="space-y-6">
       <PageHeader
         title="MCP Server"
-        subtitle="Inbound Streamable HTTP MCP endpoint exposing AgentOS enterprise tools behind audience-bound OAuth 2.1 tokens and the central policy engine."
+        subtitle="Production OAuth 2.1-protected Streamable HTTP MCP endpoint for ChatGPT, Claude, Gemini, and automation clients."
         action={
-          <a href="/.well-known/oauth-protected-resource" target="_blank" rel="noreferrer" className={secondaryBtnCls}>
-            RFC 9728 Metadata
-          </a>
+          <div className="flex gap-2">
+            <a href="/.well-known/oauth-protected-resource" target="_blank" rel="noreferrer" className={secondaryBtnCls}>
+              RFC 9728
+            </a>
+            <a href="/.well-known/oauth-authorization-server" target="_blank" rel="noreferrer" className={secondaryBtnCls}>
+              RFC 8414
+            </a>
+          </div>
         }
       />
 
       {/* Server Summary */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-white border border-slate-200 rounded-lg p-4">
-          <p className="text-xs text-slate-500">Canonical Endpoint</p>
-          <p className="mt-1 font-mono text-xs text-slate-900 break-all">{runtime?.mcpResourceUri || '/mcp'}</p>
+          <p className="text-xs text-slate-500">Canonical MCP Endpoint</p>
+          <p className="mt-1 font-mono text-xs text-slate-900 break-all">{mcpUrl}</p>
         </div>
         <div className="bg-white border border-slate-200 rounded-lg p-4">
-          <p className="text-xs text-slate-500">Pinned Protocol Version</p>
-          <p className="mt-1 font-mono text-sm font-semibold text-slate-900">{runtime?.mcpProtocolVersion || '2025-03-26'}</p>
+          <p className="text-xs text-slate-500">OAuth 2.1 Issuer</p>
+          <p className="mt-1 font-mono text-xs text-slate-900 break-all">{issuerUrl}</p>
         </div>
         <div className="bg-white border border-slate-200 rounded-lg p-4">
           <p className="text-xs text-slate-500">Registered Tools</p>
           <p className="mt-1 font-mono text-sm font-semibold tabular-nums text-slate-900">{tools.length} tools · {scopes.length} scopes</p>
         </div>
         <div className="bg-white border border-slate-200 rounded-lg p-4">
-          <p className="text-xs text-slate-500">Active Agent Grants</p>
+          <p className="text-xs text-slate-500">Dynamic OAuth Clients</p>
           <p className="mt-1 font-mono text-sm font-semibold tabular-nums text-slate-900">
-            {data.oauthGrants.filter((g) => g.status === 'active').length} active
+            {registeredClients.length} registered
           </p>
         </div>
       </div>
 
-      {/* Interactive Live /mcp Sandbox Console */}
+      {/* ChatGPT / Claude / Gemini OAuth 2.1 Connector Setup */}
       <Panel
-        title="Interactive /mcp Protocol & Policy Tester (Demo Sandbox)"
-        description="Mint a short-lived audience-bound Demo Bearer token, test initialize / tools/list / tools/call directly against POST /mcp, and verify scope blocking, project isolation, and Level 3 approval gates."
+        title="Connect ChatGPT, Claude & Gemini via OAuth 2.1"
+        description="AgentOS implements RFC 9728 Protected Resource Metadata, RFC 8414 Authorization Server Metadata, RFC 7591 Dynamic Client Registration, and PKCE S256 with Firebase owner sign-in consent."
+      >
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          <div className="lg:col-span-7 space-y-3 text-xs">
+            {[
+              { label: 'MCP Server URL (paste into ChatGPT / Claude / Gemini)', value: mcpUrl, key: 'mcp' },
+              { label: 'Dynamic Client Registration (RFC 7591)', value: `${issuerUrl}/api/oauth/register`, key: 'reg' },
+              { label: 'Authorization Endpoint (PKCE S256)', value: `${issuerUrl}/oauth/authorize`, key: 'auth' },
+              { label: 'Token Endpoint (code + refresh rotation)', value: `${issuerUrl}/api/oauth/token`, key: 'tok' },
+              { label: 'Protected Resource Metadata (RFC 9728)', value: `${issuerUrl}/.well-known/oauth-protected-resource`, key: 'prm' },
+              { label: 'Authorization Server Metadata (RFC 8414)', value: `${issuerUrl}/.well-known/oauth-authorization-server`, key: 'asm' },
+            ].map((row) => (
+              <div key={row.key} className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-2.5 bg-slate-50 border border-slate-200 rounded-md">
+                <div className="min-w-0">
+                  <p className="text-slate-500 font-medium">{row.label}</p>
+                  <p className="font-mono text-slate-900 break-all mt-0.5">{row.value}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => copyText(row.value, row.key)}
+                  className={`${secondaryBtnCls} shrink-0`}
+                >
+                  {copiedUrl === row.key ? 'Copied' : 'Copy'}
+                </button>
+              </div>
+            ))}
+          </div>
+
+          <div className="lg:col-span-5 space-y-4">
+            <div className="p-4 bg-slate-50 border border-slate-200 rounded-md space-y-2 text-xs text-slate-700">
+              <p className="font-semibold text-slate-900">ChatGPT Web App Connector Steps</p>
+              <ol className="list-decimal list-inside space-y-1.5 leading-relaxed">
+                <li>Open ChatGPT → Settings → Connectors → Create custom MCP server.</li>
+                <li>Paste the <strong>MCP Server URL</strong> above and choose <strong>OAuth</strong> authentication.</li>
+                <li>ChatGPT auto-discovers AgentOS metadata and registers dynamically via <span className="font-mono">/api/oauth/register</span>.</li>
+                <li>Sign in on the AgentOS consent screen using your verified Firebase email &amp; password and select the scopes to grant.</li>
+                <li>Once authorized, ChatGPT receives a signed 1-hour access token + rotating 30-day refresh token.</li>
+              </ol>
+            </div>
+
+            <div className="border border-slate-200 rounded-md p-3.5">
+              <div className="flex items-center justify-between mb-2">
+                <p className="text-xs font-semibold text-slate-800">Registered OAuth Clients</p>
+                <button type="button" onClick={loadClients} className="text-xs text-teal-700 hover:underline">
+                  Refresh
+                </button>
+              </div>
+              {registeredClients.length === 0 ? (
+                <p className="text-xs text-slate-500">No external AI clients have registered yet.</p>
+              ) : (
+                <ul className="space-y-2 text-xs">
+                  {registeredClients.map((c) => (
+                    <li key={c.clientId} className="p-2 bg-slate-50 rounded border border-slate-100">
+                      <p className="font-medium text-slate-900">{c.clientName}</p>
+                      <p className="font-mono text-slate-500 truncate">{c.clientId}</p>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </div>
+        </div>
+      </Panel>
+
+      {/* Interactive Live /mcp Inspector */}
+      <Panel
+        title="Live /mcp Endpoint Tester"
+        description="Run real JSON-RPC 2.0 requests against POST /mcp. Public initialize and tools/list work without a token; tools/call requires a real OAuth 2.1 Bearer token."
       >
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           <div className="lg:col-span-5 space-y-4">
             <div>
-              <label className={labelCls}>Target Project Scope</label>
+              <label className={labelCls}>OAuth 2.1 Bearer Token (optional, memory only)</label>
+              <input
+                type="password"
+                autoComplete="off"
+                className={inputCls}
+                placeholder="Paste agos_... access token to test tools/call"
+                value={bearerToken}
+                onChange={(e) => setBearerToken(e.target.value)}
+              />
+            </div>
+            <div>
+              <label className={labelCls}>Target Project ID (optional)</label>
               <select className={inputCls} value={selectedProjectId} onChange={(e) => setSelectedProjectId(e.target.value)}>
-                <option value="">No project restriction</option>
+                <option value="">No project filter</option>
                 {data.projects.map((p) => (
                   <option key={p.id} value={p.id}>{p.name}</option>
                 ))}
               </select>
-            </div>
-            <div>
-              <label className={labelCls}>Token Scopes ({grantedScopes.length} selected)</label>
-              <div className="max-h-32 overflow-y-auto border border-slate-200 rounded-md p-2.5 grid grid-cols-2 gap-1.5">
-                {['context:read', 'projects:read', 'specs:read', 'content:write', 'wordpress:draft', 'wordpress:publish:request', 'youtube:analytics', 'commerce:read', 'payments:refund:request'].map((sc) => (
-                  <label key={sc} className="flex items-center gap-1.5 text-xs font-mono text-slate-700">
-                    <input
-                      type="checkbox"
-                      checked={grantedScopes.includes(sc)}
-                      onChange={() =>
-                        setGrantedScopes((prev) =>
-                          prev.includes(sc) ? prev.filter((x) => x !== sc) : [...prev, sc],
-                        )
-                      }
-                    />
-                    <span className="truncate">{sc}</span>
-                  </label>
-                ))}
-              </div>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              <button type="button" onClick={handleMintDemoToken} disabled={testing} className={primaryBtnCls}>
-                Mint Demo Token
-              </button>
-              <button type="button" onClick={handleRevokeToken} disabled={!demoToken || testing} className={secondaryBtnCls}>
-                Revoke Token
-              </button>
             </div>
             <div>
               <label className={labelCls}>Tool to Execute via tools/call</label>
@@ -264,18 +329,21 @@ export function McpServerView({
               <button type="button" onClick={() => handleRunRpc('tools/call')} disabled={testing} className={primaryBtnCls}>
                 tools/call
               </button>
+              <button type="button" onClick={handleRevokeToken} disabled={!bearerToken.trim() || testing} className={secondaryBtnCls}>
+                Revoke Token
+              </button>
             </div>
           </div>
 
           <div className="lg:col-span-7 flex flex-col">
             <div className="flex items-center justify-between mb-1.5">
               <span className="text-xs font-medium text-slate-700">JSON-RPC 2.0 Response</span>
-              <StatusText tone={demoToken ? 'good' : 'neutral'}>
-                {demoToken ? 'Demo Bearer token loaded in memory' : 'Unauthenticated request'}
+              <StatusText tone={bearerToken.trim() ? 'good' : 'neutral'}>
+                {bearerToken.trim() ? 'Bearer token provided' : 'Unauthenticated probe'}
               </StatusText>
             </div>
-            <pre className="flex-1 min-h-[260px] max-h-[360px] overflow-auto bg-slate-900 text-slate-100 rounded-md p-4 text-xs font-mono leading-relaxed">
-              {rpcOutput || 'Click "initialize", "tools/list", or mint a Demo token and run "tools/call" to inspect live /mcp responses.'}
+            <pre className="flex-1 min-h-[240px] max-h-[340px] overflow-auto bg-slate-900 text-slate-100 rounded-md p-4 text-xs font-mono leading-relaxed">
+              {rpcOutput || 'Click "initialize" or "tools/list" to probe the live /mcp endpoint, or paste an OAuth 2.1 access token to run "tools/call".'}
             </pre>
           </div>
         </div>
@@ -328,8 +396,8 @@ export function McpServerView({
                   <td className="py-3 pr-4 font-mono text-xs text-slate-600">{t.requiredScopes.join(', ')}</td>
                   <td className="py-3 pr-4 whitespace-nowrap"><RiskLabel level={t.riskLevel} /></td>
                   <td className="py-3 text-right whitespace-nowrap">
-                    <StatusText tone={t.implementationStatus === 'live' ? 'good' : 'warn'}>
-                      {t.implementationStatus === 'demo' ? 'Demo' : t.implementationStatus}
+                    <StatusText tone={t.implementationStatus === 'live' ? 'good' : t.implementationStatus === 'planned' ? 'neutral' : 'warn'}>
+                      {t.implementationStatus === 'live' ? 'Live' : t.implementationStatus === 'planned' ? 'Requires Admin SDK' : 'Demo'}
                     </StatusText>
                   </td>
                 </tr>

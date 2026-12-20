@@ -271,6 +271,9 @@ export interface ProviderCatalogEntry {
   billingNote: string;
   officialDocsUrl: string;
   envConfigured: boolean;
+  serverConnected?: boolean;
+  accountLabel?: string | null;
+  lastVerifiedAt?: string | null;
   runtimeStatus: ConnectionStatus;
 }
 

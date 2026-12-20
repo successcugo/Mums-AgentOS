@@ -86,6 +86,21 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidUserCredential(data, userId, providerId) {
+      return data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid
+        && isValidId(data.ownerId)
+        && data.providerId is string && data.providerId == providerId
+        && isValidId(data.providerId)
+        && isBoundedString(data.encryptedPayload, 1, 8000)
+        && isValidOptionalStringList(data, 'configuredFields', 20)
+        && data.oauthConnected is bool
+        && isOptionalBoundedString(data, 'accountLabel', 160)
+        && isValidOptionalStringList(data, 'scopes', 40)
+        && isOptionalBoundedString(data, 'lastVerifiedAt', 64)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function isValidWorkspace(data) {
       return data.ownerId == request.auth.uid
         && isValidId(data.ownerId)
@@ -336,6 +351,21 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'updatedAt']);
         allow delete: if false;
+      }
+
+      match /credentials/{providerId} {
+        allow get, list: if isVerified() && isValidId(userId) && isOwner(userId);
+        allow create: if isVerified() && isValidId(userId) && isValidId(providerId) && isOwner(userId)
+          && isValidUserCredential(incoming(), userId, providerId)
+          && incoming().keys().hasAll(['ownerId', 'providerId', 'encryptedPayload', 'oauthConnected', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['ownerId', 'providerId', 'encryptedPayload', 'configuredFields', 'oauthConnected', 'accountLabel', 'scopes', 'lastVerifiedAt', 'createdAt', 'updatedAt'])
+          && hasFreshTimestamps(incoming());
+        allow update: if isVerified() && isValidId(userId) && isValidId(providerId) && isOwner(userId)
+          && isValidUserCredential(incoming(), userId, providerId)
+          && hasImmutableBase()
+          && incoming().providerId == existing().providerId
+          && incoming().diff(existing()).affectedKeys().hasOnly(['encryptedPayload', 'configuredFields', 'oauthConnected', 'accountLabel', 'scopes', 'lastVerifiedAt', 'updatedAt']);
+        allow delete: if isVerified() && isValidId(userId) && isValidId(providerId) && isOwner(userId);
       }
     }
 

@@ -75,7 +75,7 @@ export function AuthGate({
         </div>
 
         <p className="text-xs text-slate-500">
-          Stage 1 MVP operates in Demo mode for external connectors. No live publishing, emails, or payments run without explicit production credentials and human approval.
+          External actions require configured server credentials and OAuth authorization. Publishing, emails, and payments stay protected behind human approval.
         </p>
       </div>
 

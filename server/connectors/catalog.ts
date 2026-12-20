@@ -180,6 +180,6 @@ export function getProviderCatalogWithRuntimeStatus() {
   return PROVIDER_CATALOG.map((entry) => ({
     ...entry,
     envConfigured: isProviderEnvConfigured(entry),
-    runtimeStatus: isProviderEnvConfigured(entry) ? 'awaiting_auth' : 'demo',
+    runtimeStatus: isProviderEnvConfigured(entry) ? 'awaiting_auth' : 'not_configured',
   }));
 }

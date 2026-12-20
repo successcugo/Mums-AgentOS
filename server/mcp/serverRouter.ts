@@ -4,6 +4,8 @@ import { AGENTOS_TOOLS, ALL_OAUTH_SCOPES } from './toolRegistry.ts';
 import { evaluateAndExecuteTool, type CallerContext } from './policyEngine.ts';
 import { validateBearerToken } from '../oauth/helpers.ts';
 import { createRateLimiter } from '../security/rateLimiter.ts';
+import { decryptSecret, type EncryptedBlob } from '../security/crypto.ts';
+import { getFreshIdTokenFromRefresh } from '../security/firestoreVault.ts';
 
 interface JsonRpcRequest {
   jsonrpc?: string;
@@ -62,7 +64,7 @@ export function createMcpServerRouter(): Router {
   });
 
   // Main JSON-RPC 2.0 Streamable HTTP handler (POST /mcp)
-  router.post('/', (req, res) => {
+  router.post('/', async (req, res) => {
     const cfg = getAppConfig();
     const body = req.body as JsonRpcRequest | undefined;
     if (!body || body.jsonrpc !== '2.0' || typeof body.method !== 'string') {
@@ -125,8 +127,21 @@ export function createMcpServerRouter(): Router {
           .json(rpcError(body.id, -32001, 'Invalid, expired, revoked, or wrong-audience bearer token.'));
         return;
       }
+      let firebaseIdToken: string | undefined;
+      if (validated.fbr) {
+        try {
+          const fbRefresh = decryptSecret(JSON.parse(validated.fbr) as EncryptedBlob);
+          const fresh = await getFreshIdTokenFromRefresh(validated.sub, fbRefresh);
+          if (fresh) firebaseIdToken = fresh;
+        } catch {
+          // Proceed without Firestore token if refresh fails
+        }
+      }
       caller = {
         clientId: validated.clientId,
+        ownerUid: validated.sub,
+        ownerEmail: validated.email,
+        firebaseIdToken,
         scopes: validated.scopes,
         allowedProjectIds: validated.projectIds,
         isAdmin: false,
@@ -264,10 +279,10 @@ export function createMcpServerRouter(): Router {
           ? (params['arguments'] as Record<string, unknown>)
           : {};
 
-      const evaluation = evaluateAndExecuteTool(toolName, rawArgs, caller);
+      const evaluation = await evaluateAndExecuteTool(toolName, rawArgs, caller);
       res.status(200).json(
         rpcResult(body.id, {
-          isError: !evaluation.allowed && evaluation.outcome === 'blocked',
+          isError: !evaluation.allowed && evaluation.outcome !== 'approval_required',
           content: [
             {
               type: 'text',

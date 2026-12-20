@@ -231,8 +231,8 @@ export function AppShell({
           </div>
 
           <div className="flex items-center gap-4 shrink-0">
-            <span className="text-xs font-medium text-amber-700 hidden sm:inline whitespace-nowrap">
-              {mode === 'demo' ? 'Stage 1 · Demo Mode' : 'Live Mode'}
+            <span className={`text-xs font-medium hidden sm:inline whitespace-nowrap ${mode === 'live' ? 'text-teal-700' : 'text-amber-700'}`}>
+              {mode === 'demo' ? 'Sandbox Mode' : 'Live · OAuth 2.1'}
             </span>
             <button
               type="button"

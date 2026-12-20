@@ -25,7 +25,7 @@ export function createHealthRouter(): Router {
         process: 'ok',
         mcpRouter: 'ok',
         oauthMetadata: 'ok',
-        encryptionKey: cfg.encryptionKeyConfigured ? 'configured' : 'ephemeral_demo',
+        encryptionKey: cfg.encryptionKeyConfigured ? 'configured' : 'ephemeral_warning',
         firebaseAdmin: cfg.firebaseAdminConfigured ? 'configured' : 'client_sdk_mode',
         geminiApi: cfg.geminiConfigured ? 'configured' : 'not_required_for_mvp',
       },

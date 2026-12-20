@@ -169,6 +169,7 @@ export function SettingsSecurityView({
   data,
   runtime,
   envStatus,
+  getIdToken,
   onReload,
 }: {
   uid: string;
@@ -176,6 +177,7 @@ export function SettingsSecurityView({
   data: EnterpriseSnapshot;
   runtime: RuntimeInfo | null;
   envStatus: EnvStatusEntry[];
+  getIdToken: () => Promise<string>;
   onReload: () => Promise<void>;
 }) {
   const existingCfg = data.workspaceConfigs.find((c) => c.workspaceId === workspaceId) || data.workspaceConfigs[0];
@@ -184,7 +186,65 @@ export function SettingsSecurityView({
   const [savingCfg, setSavingCfg] = useState(false);
   const [cfgMessage, setCfgMessage] = useState<string | null>(null);
   const [cfgError, setCfgError] = useState<string | null>(null);
-  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [vaultItems, setVaultItems] = useState<Array<{
+    providerId: string;
+    configured: boolean;
+    configuredFields: string[];
+    oauthConnected: boolean;
+    accountLabel: string | null;
+    lastVerifiedAt: string | null;
+  }>>([]);
+  const [geminiKey, setGeminiKey] = useState('');
+  const [savingVaultKey, setSavingVaultKey] = useState(false);
+  const [vaultMsg, setVaultMsg] = useState<string | null>(null);
+
+  const loadVault = async () => {
+    try {
+      const token = await getIdToken();
+      const resp = await fetch('/api/vault/credentials', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (resp.ok) {
+        const json = (await resp.json()) as { items?: typeof vaultItems };
+        setVaultItems(json.items || []);
+      }
+    } catch {
+      // ignore transient error
+    }
+  };
+
+  useEffect(() => {
+    void loadVault();
+  }, [uid]);
+
+  const handleSaveGeminiKey = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!geminiKey.trim()) return;
+    setSavingVaultKey(true);
+    setVaultMsg(null);
+    setCfgError(null);
+    try {
+      const token = await getIdToken();
+      const resp = await fetch('/api/vault/credentials/gemini', {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ apiKey: geminiKey.trim() }),
+      });
+      if (!resp.ok) {
+        const j = (await resp.json().catch(() => ({}))) as { message?: string };
+        setCfgError(j.message || 'Unable to save Gemini key to Firestore.');
+        return;
+      }
+      setGeminiKey('');
+      setVaultMsg('Saved your Gemini API key encrypted to your Firestore account.');
+      await loadVault();
+    } finally {
+      setSavingVaultKey(false);
+    }
+  };
 
   const [cfgForm, setCfgForm] = useState({
     appBaseUrl: existingCfg?.appBaseUrl || runtime?.appBaseUrl || '',
@@ -255,15 +315,8 @@ export function SettingsSecurityView({
     }
   };
 
-  const copyEnvKey = async (key: string) => {
-    try {
-      await navigator.clipboard.writeText(key);
-      setCopiedKey(key);
-      window.setTimeout(() => setCopiedKey(null), 1500);
-    } catch {
-      // Clipboard blocked in sandboxed frames
-    }
-  };
+  const geminiVaultItem = vaultItems.find((i) => i.providerId === 'gemini');
+  const encryptionEnvReady = envStatus.find((e) => e.key === 'OAUTH_ENCRYPTION_KEY')?.configured ?? Boolean(runtime?.encryptionKeyConfigured);
 
   const probeHealth = async (path: '/health/live' | '/health/ready') => {
     setProbing(true);
@@ -406,52 +459,65 @@ export function SettingsSecurityView({
         </form>
       </Panel>
 
-      {/* Server-Side Secret Credentials Status (Read-Only Flags) */}
+      {/* Multi-User Encrypted Credentials Vault (Firestore) */}
       <Panel
-        title="Server-Side Environment Credentials Status"
-        description="Private keys, OAuth client secrets, API keys, and the token encryption key stay strictly in Render Environment Variables or AI Studio Secrets — never in Firestore or browser forms."
+        title="My Encrypted Credentials Vault (Firestore)"
+        description="Every Firebase user has their own isolated, AES-256-GCM encrypted credential store in Firestore (users/{uid}/credentials). All OAuth Client IDs, Secrets, API keys, and connected tokens live here — no per-provider Render env vars required."
       >
-        <div className="mb-4 p-3.5 bg-slate-50 border border-slate-200 rounded-md text-xs text-slate-700 leading-relaxed">
-          Bootstrap credentials (such as <span className="font-mono">FIREBASE_PRIVATE_KEY</span>) cannot live inside Firestore before connecting to it, and keeping <span className="font-mono">OAUTH_ENCRYPTION_KEY</span> next to encrypted data weakens protection. Set the secret variables below in <strong>Render → Environment</strong> (or <strong>AI Studio → Settings → Secrets</strong>); this table verifies only whether each variable is configured on the server.
+        <div className="mb-4 p-3.5 bg-slate-50 border border-slate-200 rounded-md text-xs text-slate-700 leading-relaxed flex flex-wrap items-center justify-between gap-2">
+          <span>
+            Only <span className="font-mono font-semibold">OAUTH_ENCRYPTION_KEY</span> stays in Render Environment (auto-generated by <span className="font-mono">render.yaml</span>) to encrypt everyone&apos;s stored Firestore secrets at rest and sign OAuth 2.1 tokens across restarts.
+          </span>
+          <StatusText tone={encryptionEnvReady ? 'good' : 'warn'}>
+            {encryptionEnvReady ? 'Encryption key active' : 'Ephemeral dev key'}
+          </StatusText>
         </div>
-        {envStatus.length === 0 ? (
-          <p className="text-sm text-slate-500">Status unavailable — click Sync in the top bar.</p>
+
+        <form onSubmit={handleSaveGeminiKey} className="mb-5 p-4 border border-slate-200 rounded-md bg-white flex flex-col sm:flex-row sm:items-end gap-3">
+          <div className="flex-1 min-w-0">
+            <label className={labelCls}>
+              Optional Gemini API Key {geminiVaultItem?.configured ? '(saved & encrypted in your Firestore account)' : '(per-user, encrypted)'}
+            </label>
+            <input
+              type="password"
+              autoComplete="off"
+              className={inputCls}
+              placeholder="AIza... (leave blank to keep existing)"
+              value={geminiKey}
+              onChange={(e) => setGeminiKey(e.target.value)}
+            />
+          </div>
+          <button type="submit" disabled={savingVaultKey || !geminiKey.trim()} className={primaryBtnCls}>
+            {savingVaultKey ? 'Saving…' : 'Save to Firestore'}
+          </button>
+        </form>
+        {vaultMsg && <p className="text-xs text-teal-800 mb-3">{vaultMsg}</p>}
+
+        {vaultItems.length === 0 ? (
+          <p className="text-sm text-slate-500">
+            No provider credentials saved yet for your account. Open <strong>Integrations</strong> to add your own OAuth apps and API keys.
+          </p>
         ) : (
           <div className="overflow-x-auto -mx-5 px-5">
             <table className="w-full text-sm text-left">
               <thead>
                 <tr className="border-b border-slate-200 text-xs font-medium text-slate-500">
-                  <th className="py-2 pr-4">Variable Name</th>
-                  <th className="py-2 pr-4">Category</th>
-                  <th className="py-2 pr-4">Sensitivity</th>
-                  <th className="py-2 pr-4">Server Status</th>
-                  <th className="py-2 text-right">Action</th>
+                  <th className="py-2 pr-4">Provider</th>
+                  <th className="py-2 pr-4">Saved Fields (Encrypted)</th>
+                  <th className="py-2 pr-4">Account</th>
+                  <th className="py-2 text-right">Status</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200">
-                {envStatus.map((item) => (
-                  <tr key={item.key} className="align-top">
-                    <td className="py-2.5 pr-4">
-                      <p className="font-mono text-xs font-medium text-slate-900">{item.key}</p>
-                      <p className="text-xs text-slate-500 mt-0.5">{item.note}</p>
-                    </td>
-                    <td className="py-2.5 pr-4 text-xs text-slate-700 whitespace-nowrap">{item.group}</td>
-                    <td className="py-2.5 pr-4 text-xs text-slate-600 whitespace-nowrap">
-                      {item.secret ? 'Secret (Server Env)' : 'Non-Secret'}
-                    </td>
-                    <td className="py-2.5 pr-4 whitespace-nowrap">
-                      <StatusText tone={item.configured ? 'good' : 'neutral'}>
-                        {item.configured ? 'Configured' : 'Not set'}
-                      </StatusText>
-                    </td>
+                {vaultItems.map((item) => (
+                  <tr key={item.providerId} className="align-top">
+                    <td className="py-2.5 pr-4 font-mono text-xs font-medium text-slate-900">{item.providerId}</td>
+                    <td className="py-2.5 pr-4 font-mono text-xs text-slate-600">{item.configuredFields.join(', ') || '—'}</td>
+                    <td className="py-2.5 pr-4 text-xs text-slate-700">{item.accountLabel || '—'}</td>
                     <td className="py-2.5 text-right whitespace-nowrap">
-                      <button
-                        type="button"
-                        onClick={() => copyEnvKey(item.key)}
-                        className="text-xs font-medium text-teal-700 hover:underline"
-                      >
-                        {copiedKey === item.key ? 'Copied' : 'Copy name'}
-                      </button>
+                      <StatusText tone={item.oauthConnected || item.configured ? 'good' : 'neutral'}>
+                        {item.oauthConnected ? 'Connected' : item.configured ? 'Saved' : 'Empty'}
+                      </StatusText>
                     </td>
                   </tr>
                 ))}

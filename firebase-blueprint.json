@@ -25,6 +25,24 @@
       },
       "required": ["uid", "email", "updatedAt"]
     },
+    "UserCredential": {
+      "title": "UserCredential",
+      "description": "Per-user AES-256-GCM encrypted external provider credentials and OAuth tokens isolated strictly to the owning user.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "providerId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "encryptedPayload": { "type": "string", "minLength": 1, "maxLength": 8000 },
+        "configuredFields": { "type": "array" },
+        "oauthConnected": { "type": "boolean" },
+        "accountLabel": { "type": "string", "maxLength": 160 },
+        "scopes": { "type": "array" },
+        "lastVerifiedAt": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "providerId", "encryptedPayload", "oauthConnected", "createdAt", "updatedAt"]
+    },
     "Workspace": {
       "title": "Workspace",
       "description": "Top-level enterprise tenant container isolating businesses, projects, grants, and audit records.",
@@ -326,6 +344,10 @@
     "/users/{userId}/private/{docId}": {
       "schema": { "$ref": "#/entities/UserPrivateInfo" },
       "description": "Private PII subcollection isolated strictly to the owning user."
+    },
+    "/users/{userId}/credentials/{providerId}": {
+      "schema": { "$ref": "#/entities/UserCredential" },
+      "description": "Per-user encrypted OAuth client credentials, API keys, and connected OAuth tokens isolated strictly to the owning user."
     },
     "/workspaces/{workspaceId}": {
       "schema": { "$ref": "#/entities/Workspace" },

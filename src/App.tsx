@@ -429,6 +429,7 @@ function AgentOsApp() {
           data={data}
           providers={providers}
           runtime={runtime}
+          getIdToken={() => user.getIdToken()}
           onReload={reloadFirestore}
           onEnsureWorkspace={handleEnsureWorkspace}
         />
@@ -460,6 +461,7 @@ function AgentOsApp() {
           data={data}
           runtime={runtime}
           envStatus={envStatus}
+          getIdToken={() => user.getIdToken()}
           onReload={reloadFirestore}
         />
       )}
