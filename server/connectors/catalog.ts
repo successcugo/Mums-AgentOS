@@ -36,6 +36,7 @@ export const PROVIDER_CATALOG: ProviderCatalogEntry[] = [
       'https://www.googleapis.com/auth/drive.readonly',
       'https://www.googleapis.com/auth/documents.readonly',
       'https://www.googleapis.com/auth/calendar.events',
+      'https://www.googleapis.com/auth/gmail.readonly',
     ],
     callbackPath: '/api/integrations/oauth/google_workspace/callback',
     capabilities: ['Read Docs & Sheets metadata', 'Sync calendar milestones', 'Link external Drive assets'],

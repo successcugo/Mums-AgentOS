@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  GoogleAuthProvider,
   onAuthStateChanged,
   sendEmailVerification,
   sendPasswordResetEmail,
@@ -8,7 +9,14 @@ import {
   signOut,
   type User,
 } from 'firebase/auth';
-import { auth, formatFirestoreErrorMessage, googleProvider, testFirestoreConnection } from './firebase';
+import {
+  auth,
+  clearWorkspaceAccessToken,
+  formatFirestoreErrorMessage,
+  googleProvider,
+  setWorkspaceAccessToken,
+  testFirestoreConnection,
+} from './firebase';
 import {
   ensureDefaultWorkspace,
   ensureUserProfile,
@@ -200,7 +208,11 @@ function AgentOsApp() {
     setAuthNotice(null);
     setSigningIn(true);
     try {
-      await signInWithPopup(auth, googleProvider);
+      const result = await signInWithPopup(auth, googleProvider);
+      const cred = GoogleAuthProvider.credentialFromResult(result);
+      if (cred?.accessToken) {
+        setWorkspaceAccessToken(cred.accessToken, result.user.email);
+      }
     } catch (err) {
       setAuthError(mapAuthError(err));
     } finally {
@@ -279,6 +291,7 @@ function AgentOsApp() {
   };
 
   const handleSignOut = async () => {
+    clearWorkspaceAccessToken();
     await signOut(auth);
     setAuthNotice(null);
     setAuthError(null);

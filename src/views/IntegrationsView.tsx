@@ -1,11 +1,27 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  PageHeader,
-  Panel,
-  MetaRow,
-  StatusText,
+  Calendar,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  CreditCard,
+  ExternalLink,
+  FileText,
+  GitBranch,
+  Globe,
+  HardDrive,
+  Mail,
+  MessageSquare,
+  Plus,
+  Search,
+  Send,
+  ShoppingBag,
+  Trash2,
+  Video,
+  BookOpen,
+} from 'lucide-react';
+import {
   Modal,
-  statusTone,
   inputCls,
   labelCls,
   primaryBtnCls,
@@ -13,15 +29,76 @@ import {
   dangerBtnCls,
 } from '../components/UiPrimitives';
 import {
-  CONNECTION_STATUS_LABELS,
-  type ConnectionStatus,
   type EnterpriseSnapshot,
   type ProviderCatalogEntry,
   type RuntimeInfo,
 } from '../types';
 import { upsertConnector, updateRecord, logAuditEvent } from '../lib/dataService';
-import { formatFirestoreErrorMessage } from '../firebase';
-import { formatTimestamp } from '../lib/hash';
+import {
+  clearWorkspaceAccessToken,
+  connectGoogleWorkspace,
+  formatFirestoreErrorMessage,
+  getWorkspaceAccessToken,
+  getWorkspaceAccountEmail,
+  GOOGLE_WORKSPACE_SCOPES,
+} from '../firebase';
+import {
+  createCalendarEvent,
+  deleteCalendarEvent,
+  fetchCalendarEvents,
+  fetchDriveFiles,
+  fetchGmailMessages,
+  WorkspaceAuthError,
+  type CalendarEventItem,
+  type DriveFileItem,
+  type GmailMessageItem,
+} from '../lib/googleWorkspace';
+
+type GoogleAppId = 'drive' | 'docs' | 'calendar' | 'gmail';
+
+interface GoogleAppEntry {
+  id: GoogleAppId;
+  name: string;
+  description: string;
+  iconBg: string;
+  iconColor: string;
+  Icon: React.ComponentType<{ className?: string }>;
+}
+
+const GOOGLE_APPS: GoogleAppEntry[] = [
+  {
+    id: 'drive',
+    name: 'Google Drive',
+    description: 'Browse and search your Drive files',
+    iconBg: 'bg-sky-50 border-sky-200',
+    iconColor: 'text-sky-600',
+    Icon: HardDrive,
+  },
+  {
+    id: 'docs',
+    name: 'Google Docs',
+    description: 'View and search your documents',
+    iconBg: 'bg-indigo-50 border-indigo-200',
+    iconColor: 'text-indigo-600',
+    Icon: FileText,
+  },
+  {
+    id: 'calendar',
+    name: 'Google Calendar',
+    description: 'View and manage your calendar events',
+    iconBg: 'bg-blue-50 border-blue-200',
+    iconColor: 'text-blue-600',
+    Icon: Calendar,
+  },
+  {
+    id: 'gmail',
+    name: 'Gmail',
+    description: 'Read and search recent inbox messages',
+    iconBg: 'bg-rose-50 border-rose-200',
+    iconColor: 'text-rose-600',
+    Icon: Mail,
+  },
+];
 
 interface LiveStatusItem {
   envConfigured: boolean;
@@ -34,44 +111,59 @@ interface LiveStatusItem {
   callbackUrl: string | null;
 }
 
-const OAUTH_SETUP_HINTS: Record<string, { label: string; formatHint: string; consoleUrl: string; extraTip: string }> = {
-  google_workspace: {
-    label: 'Google Cloud Console → APIs & Services → Credentials',
-    formatHint: 'Must end with .apps.googleusercontent.com (OAuth 2.0 Web application Client ID).',
-    consoleUrl: 'https://console.cloud.google.com/apis/credentials',
-    extraTip: 'Enable Google Drive API, Google Docs API, and Google Calendar API. If your OAuth consent screen is in Testing mode, add your Google account email under Test users.',
-  },
+const PROVIDER_ICONS: Record<string, { bg: string; color: string; Icon: React.ComponentType<{ className?: string }> }> = {
+  github: { bg: 'bg-slate-900 border-slate-800', color: 'text-white', Icon: GitBranch },
+  youtube: { bg: 'bg-red-50 border-red-200', color: 'text-red-600', Icon: Video },
+  wordpress: { bg: 'bg-sky-50 border-sky-200', color: 'text-sky-700', Icon: Globe },
+  notion: { bg: 'bg-slate-100 border-slate-200', color: 'text-slate-900', Icon: BookOpen },
+  slack: { bg: 'bg-purple-50 border-purple-200', color: 'text-purple-700', Icon: MessageSquare },
+  woocommerce: { bg: 'bg-violet-50 border-violet-200', color: 'text-violet-700', Icon: ShoppingBag },
+  brevo: { bg: 'bg-emerald-50 border-emerald-200', color: 'text-emerald-700', Icon: Send },
+  paystack: { bg: 'bg-teal-50 border-teal-200', color: 'text-teal-700', Icon: CreditCard },
+};
+
+const OAUTH_SETUP_HINTS: Record<string, { label: string; formatHint: string; consoleUrl: string }> = {
   youtube: {
-    label: 'Google Cloud Console → APIs & Services → Credentials',
-    formatHint: 'Must end with .apps.googleusercontent.com (OAuth 2.0 Web application Client ID).',
+    label: 'Google Cloud Console → Credentials',
+    formatHint: 'Must end with .apps.googleusercontent.com',
     consoleUrl: 'https://console.cloud.google.com/apis/credentials',
-    extraTip: 'Enable YouTube Data API v3 and YouTube Analytics API. If your OAuth consent screen is in Testing mode, add your Google account email under Test users.',
   },
   wordpress: {
-    label: 'WordPress.com Developer Apps (hosted .wordpress.com sites only)',
-    formatHint: 'Must be a numeric App ID (digits only, e.g. 123456).',
+    label: 'WordPress.com Developer Apps',
+    formatHint: 'Numeric App ID (digits only, e.g. 123456).',
     consoleUrl: 'https://developer.wordpress.com/apps/',
-    extraTip: 'If your site runs on your own domain/host (self-hosted WordPress), switch to the "Self-Hosted (App Password)" tab instead.',
   },
   github: {
     label: 'GitHub → Settings → Developer settings → OAuth Apps',
-    formatHint: 'Paste the OAuth App Client ID (e.g. Ov23li... or 20-char hex string).',
+    formatHint: 'Paste the OAuth App Client ID.',
     consoleUrl: 'https://github.com/settings/developers',
-    extraTip: 'Register the exact Authorization callback URL shown above inside your GitHub OAuth App settings.',
   },
   notion: {
-    label: 'Notion → My Integrations → Public Integration',
-    formatHint: 'Paste the OAuth Client ID from your Notion Public Integration settings.',
+    label: 'Notion → My Integrations',
+    formatHint: 'Paste the OAuth Client ID from a Public integration.',
     consoleUrl: 'https://www.notion.so/my-integrations',
-    extraTip: 'Set the integration type to Public and add the exact Redirect URI shown above.',
   },
   slack: {
-    label: 'Slack API → Your Apps → Basic Information',
-    formatHint: 'Paste the numeric Client ID from App Credentials.',
+    label: 'Slack API → Basic Information',
+    formatHint: 'Paste the numeric Client ID.',
     consoleUrl: 'https://api.slack.com/apps',
-    extraTip: 'Add the exact Redirect URL shown above under OAuth & Permissions.',
   },
 };
+
+const SHORT_PROVIDER_DESC: Record<string, string> = {
+  github: 'Sync repos, issues, and deploy workflows',
+  youtube: 'Browse channel videos and analytics',
+  wordpress: 'Publish and manage blog posts & drafts',
+  woocommerce: 'Manage products and order summaries',
+  brevo: 'Draft email campaigns and contacts',
+  paystack: 'Verify payments and settlement status',
+  notion: 'Search workspace docs and knowledge pages',
+  slack: 'Send notifications and task updates',
+};
+
+type PendingWorkspaceAction =
+  | { kind: 'create_event'; summary: string; startIso: string; endIso: string; description: string }
+  | { kind: 'delete_event'; eventId: string; summary: string };
 
 export function IntegrationsView({
   uid,
@@ -92,16 +184,37 @@ export function IntegrationsView({
   onReload: () => Promise<void>;
   onEnsureWorkspace?: () => Promise<string>;
 }) {
-  const [selectedProvider, setSelectedProvider] = useState<ProviderCatalogEntry | null>(null);
-  const [selectedProjectIds, setSelectedProjectIds] = useState<string[]>([]);
+  const [searchQuery, setSearchQuery] = useState('');
   const [busy, setBusy] = useState(false);
+  const [busyAppId, setBusyAppId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
   const [liveStatuses, setLiveStatuses] = useState<Record<string, LiveStatusItem>>({});
+
+  // One-tap Google Workspace live state (token kept strictly in memory in firebase.ts)
+  const [workspaceToken, setWorkspaceToken] = useState<string | null>(() => getWorkspaceAccessToken());
+  const [workspaceEmail, setWorkspaceEmail] = useState<string | null>(() => getWorkspaceAccountEmail());
+  const [activeGoogleApp, setActiveGoogleApp] = useState<GoogleAppId | null>(null);
+  const [googleLoading, setGoogleLoading] = useState(false);
+  const [googleError, setGoogleError] = useState<string | null>(null);
+  const [driveFiles, setDriveFiles] = useState<DriveFileItem[]>([]);
+  const [docsFiles, setDocsFiles] = useState<DriveFileItem[]>([]);
+  const [calendarEvents, setCalendarEvents] = useState<CalendarEventItem[]>([]);
+  const [gmailMessages, setGmailMessages] = useState<GmailMessageItem[]>([]);
+
+  // Calendar event creation form + mandatory confirmation dialog
+  const [newEventTitle, setNewEventTitle] = useState('');
+  const [newEventDate, setNewEventDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [newEventTime, setNewEventTime] = useState('10:00');
+  const [newEventDesc, setNewEventDesc] = useState('');
+  const [pendingAction, setPendingAction] = useState<PendingWorkspaceAction | null>(null);
+
+  // Non-Google provider configuration modal
+  const [selectedProvider, setSelectedProvider] = useState<ProviderCatalogEntry | null>(null);
+  const [showOwnerSetup, setShowOwnerSetup] = useState(false);
+  const [selectedProjectIds, setSelectedProjectIds] = useState<string[]>([]);
   const [wpMode, setWpMode] = useState<'self_hosted' | 'wpcom_oauth'>('self_hosted');
   const [copiedCallback, setCopiedCallback] = useState(false);
-
-  // Per-provider credential form fields (saved encrypted to users/{uid}/credentials/{providerId})
   const [credForm, setCredForm] = useState({
     clientId: '',
     clientSecret: '',
@@ -140,6 +253,8 @@ export function IntegrationsView({
   }, [authHeaders]);
 
   useEffect(() => {
+    setWorkspaceToken(getWorkspaceAccessToken());
+    setWorkspaceEmail(getWorkspaceAccountEmail());
     void fetchLiveStatuses();
     return () => {
       if (pollTimerRef.current) window.clearInterval(pollTimerRef.current);
@@ -161,12 +276,13 @@ export function IntegrationsView({
       }
       popupRef.current = null;
       setBusy(false);
+      setBusyAppId(null);
 
       const provider = activeOAuthProviderRef.current;
       activeOAuthProviderRef.current = null;
 
       if (msgType === 'OAUTH_AUTH_ERROR') {
-        setActionError((event.data as { error?: string }).error || 'OAuth authorization failed.');
+        setActionError((event.data as { error?: string }).error || 'Connection was cancelled or failed.');
         return;
       }
 
@@ -200,10 +316,10 @@ export function IntegrationsView({
               domain: 'Integrations',
               riskLevel: 2,
               outcome: 'allowed',
-              details: `Authorized live OAuth connection for ${provider.providerName} in user Firestore vault.`,
+              details: `Connected ${provider.providerName}.`,
             });
           }
-          setActionSuccess(`${provider.providerName} connected and encrypted in your Firestore vault.`);
+          setActionSuccess(`${provider.providerName} is now connected.`);
           setSelectedProvider(null);
           await onReload();
         } catch (err) {
@@ -216,16 +332,199 @@ export function IntegrationsView({
     return () => window.removeEventListener('message', onMessage);
   }, [uid, workspaceId, selectedProjectIds, onReload, onEnsureWorkspace, authHeaders]);
 
-  const getConn = (providerId: string) =>
-    data.connectors.find((c) => c.providerId === providerId);
+  const getConn = useCallback(
+    (providerId: string) => data.connectors.find((c) => c.providerId === providerId),
+    [data.connectors],
+  );
 
-  const openConnect = (entry: ProviderCatalogEntry) => {
+  const googleConn = getConn('google_workspace');
+  const isGoogleConnected = Boolean(workspaceToken);
+  const wasGooglePreviouslyLinked = Boolean(googleConn && googleConn.status === 'connected');
+
+  const loadGoogleAppData = useCallback(async (appId: GoogleAppId, tokenOverride?: string) => {
+    const token = tokenOverride || getWorkspaceAccessToken();
+    if (!token) {
+      setGoogleError('Tap Reconnect Google to browse your live data.');
+      return;
+    }
+    setGoogleLoading(true);
+    setGoogleError(null);
+    try {
+      if (appId === 'drive') {
+        setDriveFiles(await fetchDriveFiles(token, false));
+      } else if (appId === 'docs') {
+        setDocsFiles(await fetchDriveFiles(token, true));
+      } else if (appId === 'calendar') {
+        setCalendarEvents(await fetchCalendarEvents(token));
+      } else if (appId === 'gmail') {
+        setGmailMessages(await fetchGmailMessages(token));
+      }
+    } catch (err) {
+      if (err instanceof WorkspaceAuthError) {
+        clearWorkspaceAccessToken();
+        setWorkspaceToken(null);
+      }
+      setGoogleError(err instanceof Error ? err.message : 'Unable to load live Google data.');
+    } finally {
+      setGoogleLoading(false);
+    }
+  }, []);
+
+  const handleOneTapGoogleConnect = async (openAfterApp?: GoogleAppId) => {
+    setBusyAppId(openAfterApp || 'google_workspace');
+    setActionError(null);
+    setActionSuccess(null);
+    setGoogleError(null);
+    try {
+      const { accessToken, accountEmail } = await connectGoogleWorkspace();
+      setWorkspaceToken(accessToken);
+      setWorkspaceEmail(accountEmail);
+
+      const targetWorkspaceId = workspaceId || (onEnsureWorkspace ? await onEnsureWorkspace() : '');
+      if (targetWorkspaceId) {
+        await upsertConnector({
+          uid,
+          workspaceId: targetWorkspaceId,
+          providerId: 'google_workspace',
+          providerName: 'Google Workspace',
+          authMethod: 'oauth2_pkce',
+          status: 'connected',
+          accountLabel: accountEmail,
+          scopes: [...GOOGLE_WORKSPACE_SCOPES],
+          projectIds: googleConn?.projectIds || [],
+        });
+        await logAuditEvent({
+          ownerId: uid,
+          workspaceId: targetWorkspaceId,
+          actor: 'Owner',
+          action: 'connector.google_workspace.one_tap_connect',
+          domain: 'Integrations',
+          riskLevel: 1,
+          outcome: 'allowed',
+          details: `Connected Google Drive, Docs, Calendar, and Gmail for ${accountEmail}.`,
+        });
+        await onReload();
+      }
+      setActionSuccess(`Connected Google Drive, Docs, Calendar, and Gmail (${accountEmail}).`);
+      if (openAfterApp) {
+        setActiveGoogleApp(openAfterApp);
+        await loadGoogleAppData(openAfterApp, accessToken);
+      }
+    } catch (err) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code)
+          : '';
+      if (code === 'auth/popup-closed-by-user') {
+        setActionError('Google window was closed before connecting. Tap Connect again when ready.');
+      } else if (code === 'auth/popup-blocked') {
+        setActionError('Pop-up was blocked by your browser. Allow pop-ups for this site and try again.');
+      } else {
+        setActionError(err instanceof Error ? err.message : 'Unable to connect Google right now.');
+      }
+    } finally {
+      setBusyAppId(null);
+    }
+  };
+
+  const handleOpenGoogleApp = async (appId: GoogleAppId) => {
+    const token = getWorkspaceAccessToken();
+    if (!token) {
+      await handleOneTapGoogleConnect(appId);
+      return;
+    }
+    setActiveGoogleApp(appId);
+    await loadGoogleAppData(appId, token);
+  };
+
+  const handleDisconnectGoogle = async () => {
+    clearWorkspaceAccessToken();
+    setWorkspaceToken(null);
+    setWorkspaceEmail(null);
+    setActiveGoogleApp(null);
+    setDriveFiles([]);
+    setDocsFiles([]);
+    setCalendarEvents([]);
+    setGmailMessages([]);
+    if (googleConn) {
+      try {
+        await updateRecord('connectors', googleConn.id, {
+          status: 'revoked',
+          lastVerifiedAt: new Date().toISOString(),
+        });
+        await onReload();
+      } catch {
+        // non-blocking
+      }
+    }
+    setActionSuccess('Disconnected Google Workspace from this session.');
+  };
+
+  const handleRequestCreateEvent = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newEventTitle.trim() || !newEventDate || !newEventTime) return;
+    const start = new Date(`${newEventDate}T${newEventTime}:00`);
+    if (Number.isNaN(start.getTime())) {
+      setGoogleError('Choose a valid date and time.');
+      return;
+    }
+    const end = new Date(start.getTime() + 60 * 60 * 1000);
+    setPendingAction({
+      kind: 'create_event',
+      summary: newEventTitle.trim(),
+      startIso: start.toISOString(),
+      endIso: end.toISOString(),
+      description: newEventDesc.trim(),
+    });
+  };
+
+  const handleConfirmPendingAction = async () => {
+    if (!pendingAction) return;
+    const token = getWorkspaceAccessToken();
+    if (!token) {
+      setPendingAction(null);
+      setGoogleError('Your Google session expired. Tap Reconnect Google.');
+      return;
+    }
+    setGoogleLoading(true);
+    setGoogleError(null);
+    const action = pendingAction;
+    setPendingAction(null);
+    try {
+      if (action.kind === 'create_event') {
+        await createCalendarEvent(token, {
+          summary: action.summary,
+          startIso: action.startIso,
+          endIso: action.endIso,
+          description: action.description,
+        });
+        setNewEventTitle('');
+        setNewEventDesc('');
+        setActionSuccess(`Created calendar event "${action.summary}".`);
+      } else if (action.kind === 'delete_event') {
+        await deleteCalendarEvent(token, action.eventId);
+        setActionSuccess(`Deleted calendar event "${action.summary}".`);
+      }
+      await loadGoogleAppData('calendar', token);
+    } catch (err) {
+      if (err instanceof WorkspaceAuthError) {
+        clearWorkspaceAccessToken();
+        setWorkspaceToken(null);
+      }
+      setGoogleError(err instanceof Error ? err.message : 'Calendar update failed.');
+    } finally {
+      setGoogleLoading(false);
+    }
+  };
+
+  const openProviderModal = (entry: ProviderCatalogEntry) => {
     setActionError(null);
     setActionSuccess(null);
     setCopiedCallback(false);
     const existing = getConn(entry.providerId);
     const live = liveStatuses[entry.providerId];
     setSelectedProjectIds(existing?.projectIds || []);
+    setShowOwnerSetup(false);
     if (entry.providerId === 'wordpress') {
       const fields = live?.configuredFields || [];
       const hasSelfHosted =
@@ -254,6 +553,59 @@ export function IntegrationsView({
       window.setTimeout(() => setCopiedCallback(false), 2000);
     } catch {
       setCopiedCallback(false);
+    }
+  };
+
+  const handleStartOAuthDirect = async (entry: ProviderCatalogEntry) => {
+    setBusy(true);
+    setBusyAppId(entry.providerId);
+    setActionError(null);
+    setActionSuccess(null);
+    try {
+      const headers = await authHeaders();
+      const resp = await fetch(`/api/integrations/oauth/${encodeURIComponent(entry.providerId)}/start`, {
+        method: 'POST',
+        headers,
+      });
+      const json = (await resp.json()) as { ready?: boolean; url?: string; message?: string };
+      if (!resp.ok || !json.url) {
+        setActionError(json.message || `${entry.providerName} needs one-time app owner setup first.`);
+        setBusy(false);
+        setBusyAppId(null);
+        return;
+      }
+
+      activeOAuthProviderRef.current = entry;
+      const popup = window.open(
+        json.url,
+        'oauth_popup',
+        'width=600,height=700,menubar=no,toolbar=no,status=no',
+      );
+      if (!popup) {
+        activeOAuthProviderRef.current = null;
+        setBusy(false);
+        setBusyAppId(null);
+        setActionError('Pop-up was blocked by your browser. Allow pop-ups for this site and try again.');
+        return;
+      }
+      popupRef.current = popup;
+      pollTimerRef.current = window.setInterval(() => {
+        if (popupRef.current && popupRef.current.closed) {
+          if (pollTimerRef.current) {
+            window.clearInterval(pollTimerRef.current);
+            pollTimerRef.current = null;
+          }
+          popupRef.current = null;
+          activeOAuthProviderRef.current = null;
+          setBusy(false);
+          setBusyAppId(null);
+          void fetchLiveStatuses();
+        }
+      }, 500);
+    } catch (err) {
+      setBusy(false);
+      setBusyAppId(null);
+      setActionError(err instanceof Error ? err.message : 'Unable to connect right now.');
     }
   };
 
@@ -286,26 +638,17 @@ export function IntegrationsView({
         const csec = credForm.clientSecret.trim();
         if (cid) {
           if (cid.includes('@')) {
-            setActionError(
-              'Do NOT enter your email address as the OAuth Client ID. Paste the Developer App Client ID from the provider console.',
-            );
+            setActionError('Do not enter your email address as the App Client ID.');
             setBusy(false);
             return;
           }
-          if (
-            (selectedProvider.providerId === 'google_workspace' || selectedProvider.providerId === 'youtube') &&
-            !cid.endsWith('.apps.googleusercontent.com')
-          ) {
-            setActionError(
-              'Google OAuth Client ID must end with ".apps.googleusercontent.com". Create a Web application OAuth Client in Google Cloud Console → APIs & Services → Credentials.',
-            );
+          if (selectedProvider.providerId === 'youtube' && !cid.endsWith('.apps.googleusercontent.com')) {
+            setActionError('YouTube Client ID must end with ".apps.googleusercontent.com".');
             setBusy(false);
             return;
           }
           if (selectedProvider.providerId === 'wordpress' && !/^\d+$/.test(cid)) {
-            setActionError(
-              'WordPress.com OAuth Client ID must be a numeric App ID from developer.wordpress.com/apps/. For self-hosted WordPress sites, switch to the "Self-Hosted (App Password)" tab.',
-            );
+            setActionError('WordPress.com App ID must be numeric (digits only).');
             setBusy(false);
             return;
           }
@@ -321,7 +664,7 @@ export function IntegrationsView({
       }
 
       if (Object.keys(body).length === 0) {
-        setActionError('Enter at least one credential field to save.');
+        setActionError('Enter at least one field to save.');
         setBusy(false);
         return;
       }
@@ -333,7 +676,7 @@ export function IntegrationsView({
       });
       const json = (await resp.json()) as { ok?: boolean; message?: string };
       if (!resp.ok || !json.ok) {
-        setActionError(json.message || 'Unable to save credentials to Firestore.');
+        setActionError(json.message || 'Unable to save.');
         setBusy(false);
         return;
       }
@@ -352,100 +695,13 @@ export function IntegrationsView({
       await fetchLiveStatuses();
       setActionSuccess(
         selectedProvider.supportsDirectOAuth && !isWpSelfHosted
-          ? `Saved ${selectedProvider.providerName} developer credentials encrypted to your Firestore account. Click Authorize with OAuth next.`
-          : `Saved ${selectedProvider.providerName} credentials encrypted to your Firestore account. Click Test Live Connection to verify.`,
+          ? `Saved. You can now tap Connect ${selectedProvider.providerName}.`
+          : `Saved. Tap Test Connection to finish.`,
       );
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Unable to save credentials.');
+      setActionError(err instanceof Error ? err.message : 'Unable to save.');
     } finally {
       setBusy(false);
-    }
-  };
-
-  const handleDeleteCredentials = async (entry: ProviderCatalogEntry) => {
-    setBusy(true);
-    setActionError(null);
-    setActionSuccess(null);
-    try {
-      const headers = await authHeaders();
-      const resp = await fetch(`/api/vault/credentials/${encodeURIComponent(entry.providerId)}`, {
-        method: 'DELETE',
-        headers,
-      });
-      if (!resp.ok) {
-        setActionError('Failed to delete saved credentials from Firestore.');
-        return;
-      }
-      const existing = getConn(entry.providerId);
-      if (existing) {
-        await updateRecord('connectors', existing.id, {
-          status: 'revoked',
-          lastVerifiedAt: new Date().toISOString(),
-        });
-      }
-      setActionSuccess(`Deleted ${entry.providerName} credentials from your Firestore vault.`);
-      await fetchLiveStatuses();
-      await onReload();
-    } catch (err) {
-      setActionError(formatFirestoreErrorMessage(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleStartOAuth = async () => {
-    if (!selectedProvider) return;
-    setBusy(true);
-    setActionError(null);
-    setActionSuccess(null);
-    try {
-      const headers = await authHeaders();
-      const resp = await fetch(`/api/integrations/oauth/${encodeURIComponent(selectedProvider.providerId)}/start`, {
-        method: 'POST',
-        headers,
-      });
-      const json = (await resp.json()) as {
-        ready?: boolean;
-        url?: string;
-        message?: string;
-      };
-      if (!resp.ok || !json.url) {
-        setActionError(
-          json.message ||
-            `Save your ${selectedProvider.providerName} Client ID and Client Secret first.`,
-        );
-        setBusy(false);
-        return;
-      }
-
-      activeOAuthProviderRef.current = selectedProvider;
-      const popup = window.open(
-        json.url,
-        'oauth_popup',
-        'width=600,height=700,menubar=no,toolbar=no,status=no',
-      );
-      if (!popup) {
-        activeOAuthProviderRef.current = null;
-        setBusy(false);
-        setActionError('Popup was blocked by your browser. Please allow popups for this site and retry.');
-        return;
-      }
-      popupRef.current = popup;
-      pollTimerRef.current = window.setInterval(() => {
-        if (popupRef.current && popupRef.current.closed) {
-          if (pollTimerRef.current) {
-            window.clearInterval(pollTimerRef.current);
-            pollTimerRef.current = null;
-          }
-          popupRef.current = null;
-          activeOAuthProviderRef.current = null;
-          setBusy(false);
-          void fetchLiveStatuses();
-        }
-      }, 500);
-    } catch (err) {
-      setBusy(false);
-      setActionError(err instanceof Error ? err.message : 'Unable to start OAuth flow.');
     }
   };
 
@@ -460,11 +716,7 @@ export function IntegrationsView({
         method: 'POST',
         headers,
       });
-      const json = (await resp.json()) as {
-        ok?: boolean;
-        accountLabel?: string;
-        message?: string;
-      };
+      const json = (await resp.json()) as { ok?: boolean; accountLabel?: string; message?: string };
       if (!resp.ok || !json.ok) {
         setActionError(json.message || `${entry.providerName} verification failed.`);
         return;
@@ -477,22 +729,12 @@ export function IntegrationsView({
           providerName: entry.providerName,
           authMethod: entry.authMethod,
           status: 'connected',
-          accountLabel: json.accountLabel || `${entry.providerName} (verified)`,
+          accountLabel: json.accountLabel || entry.providerName,
           scopes: entry.requiredScopes,
           projectIds: selectedProjectIds,
         });
-        await logAuditEvent({
-          ownerId: uid,
-          workspaceId: targetWorkspaceId,
-          actor: 'Owner',
-          action: `connector.${entry.providerId}.verify_live`,
-          domain: 'Integrations',
-          riskLevel: 1,
-          outcome: 'allowed',
-          details: json.message || `Verified live connection for ${entry.providerName}.`,
-        });
       }
-      setActionSuccess(json.message || `${entry.providerName} verified successfully.`);
+      setActionSuccess(json.message || `${entry.providerName} is connected.`);
       await fetchLiveStatuses();
       await onReload();
     } catch (err) {
@@ -502,7 +744,7 @@ export function IntegrationsView({
     }
   };
 
-  const handleDisconnect = async (entry: ProviderCatalogEntry) => {
+  const handleDisconnectProvider = async (entry: ProviderCatalogEntry) => {
     setActionError(null);
     setActionSuccess(null);
     try {
@@ -517,18 +759,9 @@ export function IntegrationsView({
           status: 'revoked',
           lastVerifiedAt: new Date().toISOString(),
         });
-        await logAuditEvent({
-          ownerId: uid,
-          workspaceId: existing.workspaceId || workspaceId,
-          actor: 'Owner',
-          action: `connector.${entry.providerId}.revoke`,
-          domain: 'Integrations',
-          riskLevel: 3,
-          outcome: 'allowed',
-          details: `Disconnected ${entry.providerName} OAuth tokens from user Firestore vault.`,
-        });
       }
-      setActionSuccess(`${entry.providerName} disconnected (your Client ID/Secret remain saved).`);
+      setActionSuccess(`${entry.providerName} disconnected.`);
+      setSelectedProvider(null);
       await fetchLiveStatuses();
       await onReload();
     } catch (err) {
@@ -536,137 +769,530 @@ export function IntegrationsView({
     }
   };
 
+  const handleDeleteCredentials = async (entry: ProviderCatalogEntry) => {
+    setBusy(true);
+    setActionError(null);
+    setActionSuccess(null);
+    try {
+      const headers = await authHeaders();
+      await fetch(`/api/vault/credentials/${encodeURIComponent(entry.providerId)}`, {
+        method: 'DELETE',
+        headers,
+      });
+      const existing = getConn(entry.providerId);
+      if (existing) {
+        await updateRecord('connectors', existing.id, {
+          status: 'revoked',
+          lastVerifiedAt: new Date().toISOString(),
+        });
+      }
+      setActionSuccess(`Removed saved settings for ${entry.providerName}.`);
+      await fetchLiveStatuses();
+      await onReload();
+    } catch (err) {
+      setActionError(formatFirestoreErrorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const query = searchQuery.trim().toLowerCase();
+
+  const filteredGoogleApps = useMemo(
+    () =>
+      GOOGLE_APPS.filter(
+        (app) => !query || app.name.toLowerCase().includes(query) || app.description.toLowerCase().includes(query),
+      ),
+    [query],
+  );
+
+  const filteredOtherProviders = useMemo(
+    () =>
+      providers
+        .filter((p) => p.providerId !== 'google_workspace')
+        .filter((p) => {
+          if (!query) return true;
+          const desc = SHORT_PROVIDER_DESC[p.providerId] || p.category;
+          return p.providerName.toLowerCase().includes(query) || desc.toLowerCase().includes(query);
+        }),
+    [providers, query],
+  );
+
   const selectedLive = selectedProvider ? liveStatuses[selectedProvider.providerId] : undefined;
   const isSelectedWpSelfHosted = selectedProvider?.providerId === 'wordpress' && wpMode === 'self_hosted';
   const selectedOAuthHint = selectedProvider ? OAUTH_SETUP_HINTS[selectedProvider.providerId] : undefined;
   const selectedCallbackUrl =
     selectedProvider && selectedProvider.callbackPath
-      ? selectedLive?.callbackUrl ||
-        (runtime?.appBaseUrl || window.location.origin) + selectedProvider.callbackPath
+      ? selectedLive?.callbackUrl || (runtime?.appBaseUrl || window.location.origin) + selectedProvider.callbackPath
       : '';
 
-  return (
-    <div className="space-y-6">
-      <PageHeader
-        title="Integrations"
-        subtitle="Store your own OAuth Client IDs, Secrets, API keys, and connected tokens privately in Firestore under your user account. Every user connects their own independent accounts."
-      />
+  const activeGoogleMeta = GOOGLE_APPS.find((g) => g.id === activeGoogleApp) || null;
 
-      {actionError && !selectedProvider && (
-        <div role="alert" className="p-3.5 bg-red-50 border border-red-200 rounded-md text-xs text-red-800">
+  return (
+    <div className="space-y-8 max-w-5xl">
+      {/* Header + Search bar matching ChatGPT Plugins simplicity */}
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight text-slate-900">Integrations</h1>
+          <p className="text-sm text-slate-600 mt-1">
+            Tap any Google app to connect in one click and view live data with your permission.
+          </p>
+        </div>
+        <div className="relative w-full sm:w-64 shrink-0">
+          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+          <input
+            type="search"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Search apps"
+            className="w-full pl-9 pr-3 py-2 text-sm bg-white border border-slate-200 rounded-full text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-600"
+          />
+        </div>
+      </div>
+
+      {actionError && !selectedProvider && !activeGoogleApp && (
+        <div role="alert" className="p-3.5 bg-red-50 border border-red-200 rounded-lg text-sm text-red-800">
           {actionError}
         </div>
       )}
 
-      {actionSuccess && !selectedProvider && (
-        <div role="status" className="p-3.5 bg-teal-50 border border-teal-200 rounded-md text-xs text-teal-900">
+      {actionSuccess && !selectedProvider && !activeGoogleApp && (
+        <div role="status" className="p-3.5 bg-emerald-50 border border-emerald-200 rounded-lg text-sm text-emerald-900">
           {actionSuccess}
         </div>
       )}
 
-      {providers.length === 0 ? (
-        <Panel title="Loading provider catalog…">
-          <p className="text-sm text-slate-600">
-            Fetching supported integrations from the server. Click Sync in the top bar if this persists.
-          </p>
-        </Panel>
-      ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
-          {providers.map((entry) => {
-            const conn = getConn(entry.providerId);
-            const live = liveStatuses[entry.providerId];
-            const credsSaved = Boolean(live?.envConfigured);
-            const isConnected = Boolean(live?.connected);
+      {/* Section 1: One-Tap Google Workspace */}
+      {filteredGoogleApps.length > 0 && (
+        <section className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold text-slate-900">Popular · Google Workspace</h2>
+            <div className="flex items-center gap-3 text-xs">
+              {isGoogleConnected ? (
+                <>
+                  <span className="text-emerald-700 font-medium">
+                    Connected as {workspaceEmail || googleConn?.accountLabel || 'Google account'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void handleDisconnectGoogle()}
+                    className="text-slate-500 hover:text-red-700 transition-colors"
+                  >
+                    Disconnect
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  disabled={busyAppId !== null}
+                  onClick={() => void handleOneTapGoogleConnect()}
+                  className="text-teal-700 font-medium hover:underline disabled:opacity-50"
+                >
+                  {busyAppId === 'google_workspace'
+                    ? 'Connecting…'
+                    : wasGooglePreviouslyLinked
+                      ? 'Reconnect all Google apps'
+                      : 'Connect all in one click'}
+                </button>
+              )}
+            </div>
+          </div>
 
-            let displayStatus: ConnectionStatus = 'not_configured';
-            if (isConnected) {
-              displayStatus = 'connected';
-            } else if (credsSaved) {
-              displayStatus = 'awaiting_auth';
-            } else if (conn?.status === 'revoked') {
-              displayStatus = 'revoked';
-            }
-
-            const accountLabel = live?.accountLabel || conn?.accountLabel;
-            const lastVerified = live?.lastVerifiedAt || conn?.lastVerifiedAt;
-
-            return (
-              <Panel
-                key={entry.providerId}
-                className="flex flex-col"
-                title={entry.providerName}
-                description={entry.authLabel}
-                action={
-                  <StatusText tone={statusTone(displayStatus)}>
-                    {CONNECTION_STATUS_LABELS[displayStatus] || displayStatus}
-                  </StatusText>
-                }
-              >
-                <div className="flex flex-col h-full justify-between space-y-4">
-                  <div className="space-y-3 text-xs text-slate-600">
-                    <MetaRow
-                      items={[
-                        entry.category,
-                        entry.providerId === 'wordpress' && live?.configuredFields.includes('wpAppPassword')
-                          ? 'App password'
-                          : entry.supportsDirectOAuth
-                            ? 'OAuth popup'
-                            : 'API key',
-                        credsSaved ? 'Saved in Firestore' : 'Not configured',
-                      ]}
-                    />
-                    <ul className="space-y-1 text-slate-700">
-                      {entry.capabilities.map((cap) => (
-                        <li key={cap}>— {cap}</li>
-                      ))}
-                    </ul>
-                    {accountLabel && (
-                      <p className="text-slate-600 pt-2 border-t border-slate-100">
-                        {accountLabel}
-                        {lastVerified ? ` · Checked ${formatTimestamp(lastVerified)}` : ''}
-                      </p>
-                    )}
-                    <p className="text-slate-500">{entry.billingNote}</p>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {filteredGoogleApps.map(({ id, name, description, iconBg, iconColor, Icon }) => {
+              const isBusy = busyAppId === id || busyAppId === 'google_workspace';
+              return (
+                <div
+                  key={id}
+                  onClick={() => void handleOpenGoogleApp(id)}
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      void handleOpenGoogleApp(id);
+                    }
+                  }}
+                  className="flex items-center justify-between gap-4 p-4 bg-white border border-slate-200 rounded-xl hover:border-slate-300 hover:bg-slate-50/70 transition-all cursor-pointer"
+                >
+                  <div className="flex items-center gap-3.5 min-w-0">
+                    <div className={`w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 ${iconBg}`}>
+                      <Icon className={`w-5 h-5 ${iconColor}`} />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold text-slate-900 truncate">{name}</p>
+                      <p className="text-xs text-slate-500 truncate mt-0.5">{description}</p>
+                    </div>
                   </div>
-
-                  <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-slate-100">
-                    <button
-                      type="button"
-                      onClick={() => openConnect(entry)}
-                      className={primaryBtnCls}
-                    >
-                      {isConnected ? 'Manage Account' : credsSaved ? 'Authorize / Edit' : 'Configure & Connect'}
-                    </button>
-                    {isConnected && (
-                      <>
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => handleTestLiveConnection(entry)}
-                          className={secondaryBtnCls}
-                        >
-                          Test
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleDisconnect(entry)}
-                          className={dangerBtnCls}
-                        >
-                          Disconnect
-                        </button>
-                      </>
+                  <div className="shrink-0">
+                    {isBusy ? (
+                      <span className="text-xs text-slate-500 font-medium">Connecting…</span>
+                    ) : isGoogleConnected ? (
+                      <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-full">
+                        <Check className="w-3.5 h-3.5" />
+                        Open
+                      </span>
+                    ) : (
+                      <span
+                        title={wasGooglePreviouslyLinked ? 'Reconnect' : 'Connect'}
+                        className="w-8 h-8 rounded-full border border-slate-200 bg-white flex items-center justify-center text-slate-700 hover:bg-slate-100 transition-colors"
+                      >
+                        <Plus className="w-4 h-4" />
+                      </span>
                     )}
                   </div>
                 </div>
-              </Panel>
-            );
-          })}
-        </div>
+              );
+            })}
+          </div>
+        </section>
       )}
 
+      {/* Section 2: More Apps */}
+      {filteredOtherProviders.length > 0 && (
+        <section className="space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-semibold text-slate-900">More Apps</h2>
+            <span className="text-xs text-slate-500">Connect your publishing, store, and team tools</span>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {filteredOtherProviders.map((entry) => {
+              const live = liveStatuses[entry.providerId];
+              const isConnected = Boolean(live?.connected);
+              const isReadyForOneTap = entry.supportsDirectOAuth && Boolean(live?.envConfigured);
+              const isBusy = busyAppId === entry.providerId;
+              const iconCfg = PROVIDER_ICONS[entry.providerId] || {
+                bg: 'bg-slate-100 border-slate-200',
+                color: 'text-slate-700',
+                Icon: Globe,
+              };
+              const Icon = iconCfg.Icon;
+              const desc = SHORT_PROVIDER_DESC[entry.providerId] || entry.category;
+
+              return (
+                <div
+                  key={entry.providerId}
+                  onClick={() => {
+                    if (isReadyForOneTap && !isConnected) {
+                      void handleStartOAuthDirect(entry);
+                    } else {
+                      openProviderModal(entry);
+                    }
+                  }}
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      if (isReadyForOneTap && !isConnected) {
+                        void handleStartOAuthDirect(entry);
+                      } else {
+                        openProviderModal(entry);
+                      }
+                    }
+                  }}
+                  className="flex items-center justify-between gap-4 p-4 bg-white border border-slate-200 rounded-xl hover:border-slate-300 hover:bg-slate-50/70 transition-all cursor-pointer"
+                >
+                  <div className="flex items-center gap-3.5 min-w-0">
+                    <div className={`w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 ${iconCfg.bg}`}>
+                      <Icon className={`w-5 h-5 ${iconCfg.color}`} />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold text-slate-900 truncate">{entry.providerName}</p>
+                      <p className="text-xs text-slate-500 truncate mt-0.5">{live?.accountLabel || desc}</p>
+                    </div>
+                  </div>
+                  <div className="shrink-0">
+                    {isBusy ? (
+                      <span className="text-xs text-slate-500 font-medium">Opening…</span>
+                    ) : isConnected ? (
+                      <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-full">
+                        <Check className="w-3.5 h-3.5" />
+                        Connected
+                      </span>
+                    ) : isReadyForOneTap ? (
+                      <span className="w-8 h-8 rounded-full border border-slate-200 bg-white flex items-center justify-center text-slate-700 hover:bg-slate-100 transition-colors">
+                        <Plus className="w-4 h-4" />
+                      </span>
+                    ) : (
+                      <span className="text-xs font-medium text-slate-500 border border-slate-200 rounded-full px-2.5 py-1 bg-slate-50">
+                        Set up
+                      </span>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {/* Live Google Workspace Data Modal */}
+      <Modal
+        open={Boolean(activeGoogleApp)}
+        title={activeGoogleMeta ? activeGoogleMeta.name : 'Google Workspace'}
+        onClose={() => {
+          setActiveGoogleApp(null);
+          setGoogleError(null);
+        }}
+      >
+        {activeGoogleApp && (
+          <div className="space-y-4 text-sm">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
+              <p className="text-xs text-slate-600">
+                Live data from <span className="font-medium text-slate-900">{workspaceEmail || 'your Google account'}</span>
+              </p>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={googleLoading}
+                  onClick={() => void loadGoogleAppData(activeGoogleApp)}
+                  className="text-xs font-medium text-teal-700 hover:underline disabled:opacity-50"
+                >
+                  Refresh
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleOneTapGoogleConnect(activeGoogleApp)}
+                  className="text-xs font-medium text-slate-600 hover:text-slate-900"
+                >
+                  Reconnect
+                </button>
+              </div>
+            </div>
+
+            {googleError && (
+              <div className="p-3 bg-red-50 border border-red-200 rounded-md text-xs text-red-800 flex items-center justify-between gap-3">
+                <span>{googleError}</span>
+                <button
+                  type="button"
+                  onClick={() => void handleOneTapGoogleConnect(activeGoogleApp)}
+                  className="shrink-0 font-semibold underline"
+                >
+                  Reconnect
+                </button>
+              </div>
+            )}
+
+            {actionSuccess && (
+              <p className="p-3 bg-emerald-50 border border-emerald-200 rounded-md text-xs text-emerald-900">
+                {actionSuccess}
+              </p>
+            )}
+
+            {googleLoading ? (
+              <div className="space-y-2.5 py-2">
+                {[1, 2, 3].map((i) => (
+                  <div key={i} className="h-12 bg-slate-100 rounded-lg animate-pulse" />
+                ))}
+              </div>
+            ) : (
+              <>
+                {(activeGoogleApp === 'drive' || activeGoogleApp === 'docs') && (
+                  <div className="space-y-2 max-h-80 overflow-y-auto">
+                    {(activeGoogleApp === 'drive' ? driveFiles : docsFiles).length === 0 ? (
+                      <p className="text-xs text-slate-500 py-6 text-center">
+                        No {activeGoogleApp === 'docs' ? 'Google Docs' : 'Drive files'} found in this account yet.
+                      </p>
+                    ) : (
+                      (activeGoogleApp === 'drive' ? driveFiles : docsFiles).map((file) => (
+                        <div
+                          key={file.id}
+                          className="flex items-center justify-between gap-3 p-3 border border-slate-200 rounded-lg hover:bg-slate-50"
+                        >
+                          <div className="min-w-0">
+                            <p className="text-xs font-medium text-slate-900 truncate">{file.name}</p>
+                            {file.modifiedTime && (
+                              <p className="text-[11px] text-slate-500 mt-0.5">
+                                Updated {new Date(file.modifiedTime).toLocaleDateString()}
+                              </p>
+                            )}
+                          </div>
+                          {file.webViewLink && (
+                            <a
+                              href={file.webViewLink}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="shrink-0 text-teal-700 hover:text-teal-800"
+                              title="Open in Google"
+                            >
+                              <ExternalLink className="w-4 h-4" />
+                            </a>
+                          )}
+                        </div>
+                      ))
+                    )}
+                  </div>
+                )}
+
+                {activeGoogleApp === 'gmail' && (
+                  <div className="space-y-2 max-h-80 overflow-y-auto">
+                    {gmailMessages.length === 0 ? (
+                      <p className="text-xs text-slate-500 py-6 text-center">No recent emails found.</p>
+                    ) : (
+                      gmailMessages.map((msg) => (
+                        <div key={msg.id} className="p-3 border border-slate-200 rounded-lg space-y-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <p className="text-xs font-semibold text-slate-900 truncate">{msg.subject}</p>
+                            {msg.date && (
+                              <span className="text-[11px] text-slate-400 shrink-0">
+                                {new Date(msg.date).toLocaleDateString()}
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[11px] text-slate-600 truncate">{msg.from}</p>
+                          {msg.snippet && <p className="text-xs text-slate-500 line-clamp-2">{msg.snippet}</p>}
+                        </div>
+                      ))
+                    )}
+                  </div>
+                )}
+
+                {activeGoogleApp === 'calendar' && (
+                  <div className="space-y-4">
+                    <div className="space-y-2 max-h-52 overflow-y-auto">
+                      {calendarEvents.length === 0 ? (
+                        <p className="text-xs text-slate-500 py-4 text-center">No upcoming events scheduled.</p>
+                      ) : (
+                        calendarEvents.map((ev) => {
+                          const startRaw = ev.start?.dateTime || ev.start?.date || '';
+                          return (
+                            <div
+                              key={ev.id}
+                              className="flex items-center justify-between gap-3 p-3 border border-slate-200 rounded-lg"
+                            >
+                              <div className="min-w-0">
+                                <p className="text-xs font-semibold text-slate-900 truncate">
+                                  {ev.summary || '(Untitled event)'}
+                                </p>
+                                {startRaw && (
+                                  <p className="text-[11px] text-slate-500 mt-0.5">
+                                    {new Date(startRaw).toLocaleString()}
+                                  </p>
+                                )}
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setPendingAction({
+                                    kind: 'delete_event',
+                                    eventId: ev.id,
+                                    summary: ev.summary || '(Untitled event)',
+                                  })
+                                }
+                                className="shrink-0 p-1.5 text-slate-400 hover:text-red-600 transition-colors"
+                                title="Delete event"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+
+                    <form onSubmit={handleRequestCreateEvent} className="pt-3 border-t border-slate-200 space-y-2.5">
+                      <p className="text-xs font-semibold text-slate-900">Add a calendar event</p>
+                      <input
+                        className={inputCls}
+                        placeholder="Event title"
+                        value={newEventTitle}
+                        onChange={(e) => setNewEventTitle(e.target.value)}
+                        required
+                      />
+                      <div className="grid grid-cols-2 gap-2">
+                        <input
+                          type="date"
+                          className={inputCls}
+                          value={newEventDate}
+                          onChange={(e) => setNewEventDate(e.target.value)}
+                          required
+                        />
+                        <input
+                          type="time"
+                          className={inputCls}
+                          value={newEventTime}
+                          onChange={(e) => setNewEventTime(e.target.value)}
+                          required
+                        />
+                      </div>
+                      <input
+                        className={inputCls}
+                        placeholder="Optional note or description"
+                        value={newEventDesc}
+                        onChange={(e) => setNewEventDesc(e.target.value)}
+                      />
+                      <button type="submit" disabled={!newEventTitle.trim()} className={primaryBtnCls}>
+                        Schedule Event
+                      </button>
+                    </form>
+                  </div>
+                )}
+              </>
+            )}
+
+            <div className="flex items-center justify-between pt-3 border-t border-slate-200">
+              <button
+                type="button"
+                onClick={() => void handleDisconnectGoogle()}
+                className="text-xs font-medium text-red-700 hover:underline"
+              >
+                Disconnect Google
+              </button>
+              <button type="button" onClick={() => setActiveGoogleApp(null)} className={secondaryBtnCls}>
+                Close
+              </button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* Mandatory Confirmation Dialog for Calendar Mutations */}
+      <Modal
+        open={Boolean(pendingAction)}
+        title={pendingAction?.kind === 'delete_event' ? 'Confirm Event Deletion' : 'Confirm New Calendar Event'}
+        onClose={() => setPendingAction(null)}
+      >
+        {pendingAction && (
+          <div className="space-y-4 text-sm">
+            <p className="text-slate-700">
+              {pendingAction.kind === 'delete_event' ? (
+                <>
+                  Delete <span className="font-semibold text-slate-900">“{pendingAction.summary}”</span> from your
+                  Google Calendar? This cannot be undone.
+                </>
+              ) : (
+                <>
+                  Create <span className="font-semibold text-slate-900">“{pendingAction.summary}”</span> on your Google
+                  Calendar for{' '}
+                  <span className="font-medium text-slate-900">
+                    {new Date(pendingAction.startIso).toLocaleString()}
+                  </span>
+                  ?
+                </>
+              )}
+            </p>
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" onClick={() => setPendingAction(null)} className={secondaryBtnCls}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleConfirmPendingAction()}
+                className={pendingAction.kind === 'delete_event' ? dangerBtnCls : primaryBtnCls}
+              >
+                {pendingAction.kind === 'delete_event' ? 'Delete Event' : 'Confirm & Create'}
+              </button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* Non-Google Provider Setup / Manage Modal (keeps technical setup tucked away) */}
       <Modal
         open={Boolean(selectedProvider)}
-        title={selectedProvider ? `Configure ${selectedProvider.providerName}` : ''}
+        title={selectedProvider ? selectedProvider.providerName : ''}
         onClose={() => {
           setSelectedProvider(null);
           setActionError(null);
@@ -675,13 +1301,20 @@ export function IntegrationsView({
       >
         {selectedProvider && (
           <div className="space-y-4 text-sm">
-            <div className="p-3 bg-slate-50 border border-slate-200 rounded-md space-y-1">
-              <p className="text-xs font-medium text-slate-800">
-                {selectedProvider.authLabel} · Stored encrypted in your Firestore account
-              </p>
-              <p className="text-xs text-slate-600">{selectedProvider.setupSummary}</p>
-            </div>
+            {selectedLive?.connected && (
+              <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-md flex items-center justify-between gap-2 text-xs text-emerald-900">
+                <span>Connected as {selectedLive.accountLabel || selectedProvider.providerName}</span>
+                <button
+                  type="button"
+                  onClick={() => void handleDisconnectProvider(selectedProvider)}
+                  className="font-semibold text-red-700 hover:underline"
+                >
+                  Disconnect
+                </button>
+              </div>
+            )}
 
+            {/* Self-Hosted WordPress or API Key apps: simple direct form */}
             {selectedProvider.providerId === 'wordpress' && (
               <div className="flex border border-slate-200 rounded-md overflow-hidden text-xs font-medium">
                 <button
@@ -691,12 +1324,10 @@ export function IntegrationsView({
                     setActionError(null);
                   }}
                   className={`flex-1 py-2 px-3 transition-colors ${
-                    wpMode === 'self_hosted'
-                      ? 'bg-slate-900 text-white'
-                      : 'bg-white text-slate-700 hover:bg-slate-50'
+                    wpMode === 'self_hosted' ? 'bg-slate-900 text-white' : 'bg-white text-slate-700 hover:bg-slate-50'
                   }`}
                 >
-                  Self-Hosted (App Password)
+                  Self-Hosted Site
                 </button>
                 <button
                   type="button"
@@ -705,297 +1336,264 @@ export function IntegrationsView({
                     setActionError(null);
                   }}
                   className={`flex-1 py-2 px-3 border-l border-slate-200 transition-colors ${
-                    wpMode === 'wpcom_oauth'
-                      ? 'bg-slate-900 text-white'
-                      : 'bg-white text-slate-700 hover:bg-slate-50'
+                    wpMode === 'wpcom_oauth' ? 'bg-slate-900 text-white' : 'bg-white text-slate-700 hover:bg-slate-50'
                   }`}
                 >
-                  WordPress.com (OAuth App)
+                  WordPress.com
                 </button>
               </div>
             )}
 
-            {selectedProvider.callbackPath && !isSelectedWpSelfHosted && (
-              <div>
-                <div className="flex items-center justify-between gap-2 mb-1">
-                  <p className="text-xs font-medium text-slate-700">Exact Callback URL to Register</p>
+            {isSelectedWpSelfHosted && (
+              <div className="space-y-3">
+                <p className="text-xs text-slate-600">
+                  In WordPress Admin, open <span className="font-medium text-slate-800">Users → Profile → Application Passwords</span>, generate one for AgentOS, and enter it below.
+                </p>
+                <div>
+                  <label className={labelCls}>Site URL (HTTPS)</label>
+                  <input
+                    name="wp_self_hosted_site_url"
+                    autoComplete="off"
+                    className={inputCls}
+                    placeholder="https://yourdomain.com"
+                    value={credForm.wpSiteUrl}
+                    onChange={(e) => setCredForm({ ...credForm, wpSiteUrl: e.target.value })}
+                  />
+                </div>
+                <div>
+                  <label className={labelCls}>WordPress Username</label>
+                  <input
+                    name="wp_self_hosted_username"
+                    autoComplete="off"
+                    className={inputCls}
+                    placeholder="Your WordPress username"
+                    value={credForm.wpUsername}
+                    onChange={(e) => setCredForm({ ...credForm, wpUsername: e.target.value })}
+                  />
+                </div>
+                <div>
+                  <label className={labelCls}>
+                    Application Password {selectedLive?.configuredFields.includes('wpAppPassword') ? '(saved)' : ''}
+                  </label>
+                  <input
+                    type="password"
+                    name="wp_self_hosted_app_password"
+                    autoComplete="new-password"
+                    className={inputCls}
+                    placeholder="xxxx xxxx xxxx xxxx"
+                    value={credForm.wpAppPassword}
+                    onChange={(e) => setCredForm({ ...credForm, wpAppPassword: e.target.value })}
+                  />
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <button type="button" disabled={busy} onClick={handleSaveCredentials} className={primaryBtnCls}>
+                    {busy ? 'Saving…' : 'Save'}
+                  </button>
                   <button
                     type="button"
-                    onClick={() => void handleCopyCallback(selectedCallbackUrl)}
-                    className="text-xs font-medium text-teal-700 hover:underline"
+                    disabled={busy}
+                    onClick={() => void handleTestLiveConnection(selectedProvider)}
+                    className={secondaryBtnCls}
                   >
-                    {copiedCallback ? 'Copied' : 'Copy URL'}
+                    Test Connection
                   </button>
                 </div>
-                <p className="font-mono text-xs bg-slate-100 border border-slate-200 rounded-md p-2.5 break-all text-slate-800">
-                  {selectedCallbackUrl}
-                </p>
               </div>
             )}
 
-            {/* Editable per-user credentials form */}
-            <div className="space-y-3 p-3.5 border border-slate-200 rounded-md bg-white">
-              <div className="flex items-center justify-between gap-2">
-                <p className="text-xs font-semibold text-slate-900">Your Account Credentials (Firestore Vault)</p>
-                {selectedLive?.configuredFields && selectedLive.configuredFields.length > 0 && (
-                  <span className="text-xs text-teal-700 font-medium">
-                    Saved: {selectedLive.configuredFields.join(', ')}
-                  </span>
-                )}
-              </div>
-
-              {isSelectedWpSelfHosted && (
-                <>
-                  <p className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-md p-2.5">
-                    For self-hosted WordPress sites on your own domain. In WP Admin, go to{' '}
-                    <span className="font-medium text-slate-800">Users → Profile → Application Passwords</span>, create a
-                    password named <span className="font-mono">AgentOS</span>, and paste it below.
-                  </p>
-                  <div>
-                    <label className={labelCls}>
-                      WordPress Site URL (HTTPS){' '}
-                      {selectedLive?.configuredFields.includes('wpSiteUrl') ? '(saved)' : ''}
-                    </label>
-                    <input
-                      name="wp_self_hosted_site_url"
-                      autoComplete="off"
-                      spellCheck={false}
-                      data-lpignore="true"
-                      data-1p-ignore="true"
-                      className={inputCls}
-                      placeholder="https://yourdomain.com"
-                      value={credForm.wpSiteUrl}
-                      onChange={(e) => setCredForm({ ...credForm, wpSiteUrl: e.target.value })}
-                    />
-                  </div>
-                  <div>
-                    <label className={labelCls}>
-                      WordPress Username{' '}
-                      {selectedLive?.configuredFields.includes('wpUsername') ? '(saved)' : ''}
-                    </label>
-                    <input
-                      name="wp_self_hosted_username"
-                      autoComplete="off"
-                      spellCheck={false}
-                      data-lpignore="true"
-                      data-1p-ignore="true"
-                      className={inputCls}
-                      placeholder="Your WP admin/editor username"
-                      value={credForm.wpUsername}
-                      onChange={(e) => setCredForm({ ...credForm, wpUsername: e.target.value })}
-                    />
-                  </div>
-                  <div>
-                    <label className={labelCls}>
-                      Application Password{' '}
-                      {selectedLive?.configuredFields.includes('wpAppPassword') ? '(saved & encrypted)' : ''}
-                    </label>
-                    <input
-                      type="password"
-                      name="wp_self_hosted_app_password"
-                      autoComplete="new-password"
-                      data-lpignore="true"
-                      data-1p-ignore="true"
-                      className={inputCls}
-                      placeholder="xxxx xxxx xxxx xxxx xxxx xxxx (leave blank to keep existing)"
-                      value={credForm.wpAppPassword}
-                      onChange={(e) => setCredForm({ ...credForm, wpAppPassword: e.target.value })}
-                    />
-                  </div>
-                </>
-              )}
-
-              {selectedProvider.supportsDirectOAuth && !isSelectedWpSelfHosted && (
-                <>
-                  <div className="p-2.5 bg-amber-50 border border-amber-200 rounded-md text-xs text-amber-900 space-y-1">
-                    <p className="font-semibold">
-                      Do NOT enter your email address or login password here.
-                    </p>
-                    <p>
-                      Enter the Developer OAuth App Client ID and Client Secret from{' '}
-                      {selectedOAuthHint ? (
-                        <a
-                          href={selectedOAuthHint.consoleUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="underline font-medium"
-                        >
-                          {selectedOAuthHint.label}
-                        </a>
-                      ) : (
-                        'the provider developer console'
-                      )}
-                      .
-                    </p>
-                    {selectedOAuthHint?.extraTip && (
-                      <p className="text-amber-800">{selectedOAuthHint.extraTip}</p>
-                    )}
-                  </div>
-
-                  {selectedLive?.clientIdPreview?.includes('@') && (
-                    <div className="p-2.5 bg-red-50 border border-red-200 rounded-md text-xs text-red-800">
-                      Your currently saved Client ID looks like an email address ({selectedLive.clientIdPreview}). Click{' '}
-                      <span className="font-semibold">Delete Saved Keys</span> below or paste a real Developer App
-                      Client ID to replace it.
-                    </div>
-                  )}
-
-                  <div>
-                    <label className={labelCls}>
-                      OAuth Client ID {selectedLive?.clientIdPreview ? `(saved: ${selectedLive.clientIdPreview})` : ''}
-                    </label>
-                    <input
-                      name={`oauth_app_client_id_${selectedProvider.providerId}`}
-                      autoComplete="off"
-                      spellCheck={false}
-                      data-lpignore="true"
-                      data-1p-ignore="true"
-                      className={inputCls}
-                      placeholder={
-                        selectedProvider.providerId === 'google_workspace' || selectedProvider.providerId === 'youtube'
-                          ? '123456789-abc.apps.googleusercontent.com'
-                          : selectedProvider.providerId === 'wordpress'
-                            ? 'Numeric App ID (e.g. 123456)'
-                            : 'Paste Developer App Client ID (not your email)'
-                      }
-                      value={credForm.clientId}
-                      onChange={(e) => setCredForm({ ...credForm, clientId: e.target.value })}
-                    />
-                    {selectedOAuthHint?.formatHint && (
-                      <p className="mt-1 text-xs text-slate-500">{selectedOAuthHint.formatHint}</p>
-                    )}
-                  </div>
-                  <div>
-                    <label className={labelCls}>
-                      OAuth Client Secret {selectedLive?.configuredFields.includes('clientSecret') ? '(saved & encrypted)' : ''}
-                    </label>
-                    <input
-                      type="password"
-                      name={`oauth_app_secret_${selectedProvider.providerId}`}
-                      autoComplete="new-password"
-                      data-lpignore="true"
-                      data-1p-ignore="true"
-                      className={inputCls}
-                      placeholder="Paste Developer App Client Secret (leave blank to keep existing)"
-                      value={credForm.clientSecret}
-                      onChange={(e) => setCredForm({ ...credForm, clientSecret: e.target.value })}
-                    />
-                  </div>
-                </>
-              )}
-
-              {!selectedProvider.supportsDirectOAuth && selectedProvider.providerId === 'woocommerce' && (
-                <>
-                  <div>
-                    <label className={labelCls}>WooCommerce Store URL (HTTPS)</label>
-                    <input
-                      name="woo_store_url"
-                      autoComplete="off"
-                      spellCheck={false}
-                      data-lpignore="true"
-                      data-1p-ignore="true"
-                      className={inputCls}
-                      placeholder="https://yourstore.com"
-                      value={credForm.storeUrl}
-                      onChange={(e) => setCredForm({ ...credForm, storeUrl: e.target.value })}
-                    />
-                  </div>
-                  <div>
-                    <label className={labelCls}>
-                      Consumer Key {selectedLive?.configuredFields.includes('consumerKey') ? '(saved & encrypted)' : ''}
-                    </label>
-                    <input
-                      type="password"
-                      name="woo_consumer_key"
-                      autoComplete="new-password"
-                      data-lpignore="true"
-                      data-1p-ignore="true"
-                      className={inputCls}
-                      placeholder="ck_... (leave blank to keep existing)"
-                      value={credForm.consumerKey}
-                      onChange={(e) => setCredForm({ ...credForm, consumerKey: e.target.value })}
-                    />
-                  </div>
-                  <div>
-                    <label className={labelCls}>
-                      Consumer Secret {selectedLive?.configuredFields.includes('consumerSecret') ? '(saved & encrypted)' : ''}
-                    </label>
-                    <input
-                      type="password"
-                      name="woo_consumer_secret"
-                      autoComplete="new-password"
-                      data-lpignore="true"
-                      data-1p-ignore="true"
-                      className={inputCls}
-                      placeholder="cs_... (leave blank to keep existing)"
-                      value={credForm.consumerSecret}
-                      onChange={(e) => setCredForm({ ...credForm, consumerSecret: e.target.value })}
-                    />
-                  </div>
-                </>
-              )}
-
-              {!selectedProvider.supportsDirectOAuth && selectedProvider.providerId !== 'woocommerce' && (
+            {!selectedProvider.supportsDirectOAuth && selectedProvider.providerId === 'woocommerce' && (
+              <div className="space-y-3">
+                <div>
+                  <label className={labelCls}>Store URL (HTTPS)</label>
+                  <input
+                    name="woo_store_url"
+                    autoComplete="off"
+                    className={inputCls}
+                    placeholder="https://yourstore.com"
+                    value={credForm.storeUrl}
+                    onChange={(e) => setCredForm({ ...credForm, storeUrl: e.target.value })}
+                  />
+                </div>
                 <div>
                   <label className={labelCls}>
-                    {selectedProvider.providerName} API / Secret Key{' '}
-                    {selectedLive?.configuredFields.includes('apiKey') ? '(saved & encrypted)' : ''}
+                    REST API Key {selectedLive?.configuredFields.includes('consumerKey') ? '(saved)' : ''}
+                  </label>
+                  <input
+                    type="password"
+                    name="woo_consumer_key"
+                    autoComplete="new-password"
+                    className={inputCls}
+                    placeholder="ck_..."
+                    value={credForm.consumerKey}
+                    onChange={(e) => setCredForm({ ...credForm, consumerKey: e.target.value })}
+                  />
+                </div>
+                <div>
+                  <label className={labelCls}>
+                    REST API Secret {selectedLive?.configuredFields.includes('consumerSecret') ? '(saved)' : ''}
+                  </label>
+                  <input
+                    type="password"
+                    name="woo_consumer_secret"
+                    autoComplete="new-password"
+                    className={inputCls}
+                    placeholder="cs_..."
+                    value={credForm.consumerSecret}
+                    onChange={(e) => setCredForm({ ...credForm, consumerSecret: e.target.value })}
+                  />
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <button type="button" disabled={busy} onClick={handleSaveCredentials} className={primaryBtnCls}>
+                    {busy ? 'Saving…' : 'Save'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleTestLiveConnection(selectedProvider)}
+                    className={secondaryBtnCls}
+                  >
+                    Test Connection
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {!selectedProvider.supportsDirectOAuth && selectedProvider.providerId !== 'woocommerce' && (
+              <div className="space-y-3">
+                <div>
+                  <label className={labelCls}>
+                    {selectedProvider.providerName} API Key{' '}
+                    {selectedLive?.configuredFields.includes('apiKey') ? '(saved)' : ''}
                   </label>
                   <input
                     type="password"
                     name={`api_key_${selectedProvider.providerId}`}
                     autoComplete="new-password"
-                    data-lpignore="true"
-                    data-1p-ignore="true"
                     className={inputCls}
-                    placeholder="Paste API key (leave blank to keep existing)"
+                    placeholder="Paste key"
                     value={credForm.apiKey}
                     onChange={(e) => setCredForm({ ...credForm, apiKey: e.target.value })}
                   />
                 </div>
-              )}
-
-              <div className="flex flex-wrap gap-2 pt-1">
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={handleSaveCredentials}
-                  className={primaryBtnCls}
-                >
-                  {busy ? 'Saving…' : 'Save to Firestore'}
-                </button>
-                {selectedLive?.configuredFields && selectedLive.configuredFields.length > 0 && (
+                <div className="flex flex-wrap gap-2">
+                  <button type="button" disabled={busy} onClick={handleSaveCredentials} className={primaryBtnCls}>
+                    {busy ? 'Saving…' : 'Save'}
+                  </button>
                   <button
                     type="button"
                     disabled={busy}
-                    onClick={() => handleDeleteCredentials(selectedProvider)}
-                    className={dangerBtnCls}
+                    onClick={() => void handleTestLiveConnection(selectedProvider)}
+                    className={secondaryBtnCls}
                   >
-                    Delete Saved Keys
+                    Test Connection
                   </button>
-                )}
-              </div>
-            </div>
-
-            {data.projects.length > 0 && (
-              <div>
-                <p className="text-xs font-medium text-slate-700 mb-1">Allowed Projects</p>
-                <div className="grid grid-cols-2 gap-2 border border-slate-200 rounded-md p-2.5 max-h-28 overflow-y-auto">
-                  {data.projects.map((p) => (
-                    <label key={p.id} className="flex items-center gap-2 text-xs text-slate-700">
-                      <input
-                        type="checkbox"
-                        checked={selectedProjectIds.includes(p.id)}
-                        onChange={() =>
-                          setSelectedProjectIds((prev) =>
-                            prev.includes(p.id) ? prev.filter((id) => id !== p.id) : [...prev, p.id],
-                          )
-                        }
-                      />
-                      <span className="truncate">{p.name}</span>
-                    </label>
-                  ))}
                 </div>
+              </div>
+            )}
+
+            {/* Non-Google OAuth apps: clean one-tap prompt; owner setup tucked behind disclosure */}
+            {selectedProvider.supportsDirectOAuth && !isSelectedWpSelfHosted && (
+              <div className="space-y-3">
+                {selectedLive?.envConfigured ? (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleStartOAuthDirect(selectedProvider)}
+                    className={`${primaryBtnCls} w-full`}
+                  >
+                    {busy ? 'Opening window…' : `Connect ${selectedProvider.providerName}`}
+                  </button>
+                ) : (
+                  <p className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-md p-3">
+                    {selectedProvider.providerName} isn’t enabled for one-click sign-in yet. Ask the app owner to
+                    complete the one-time setup below.
+                  </p>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => setShowOwnerSetup((prev) => !prev)}
+                  className="flex items-center gap-1.5 text-xs font-medium text-slate-500 hover:text-slate-800"
+                >
+                  {showOwnerSetup ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                  App owner setup (advanced)
+                </button>
+
+                {showOwnerSetup && (
+                  <div className="space-y-3 p-3.5 bg-slate-50 border border-slate-200 rounded-lg">
+                    {selectedCallbackUrl && (
+                      <div>
+                        <div className="flex items-center justify-between mb-1">
+                          <span className="text-xs font-medium text-slate-700">Redirect URL</span>
+                          <button
+                            type="button"
+                            onClick={() => void handleCopyCallback(selectedCallbackUrl)}
+                            className="text-xs text-teal-700 hover:underline"
+                          >
+                            {copiedCallback ? 'Copied' : 'Copy'}
+                          </button>
+                        </div>
+                        <p className="font-mono text-[11px] bg-white border border-slate-200 rounded p-2 break-all text-slate-700">
+                          {selectedCallbackUrl}
+                        </p>
+                      </div>
+                    )}
+                    <div>
+                      <label className={labelCls}>
+                        App Client ID {selectedLive?.clientIdPreview ? `(saved: ${selectedLive.clientIdPreview})` : ''}
+                      </label>
+                      <input
+                        name={`oauth_app_client_id_${selectedProvider.providerId}`}
+                        autoComplete="off"
+                        data-lpignore="true"
+                        className={inputCls}
+                        placeholder={selectedOAuthHint?.formatHint || 'App Client ID (not your email)'}
+                        value={credForm.clientId}
+                        onChange={(e) => setCredForm({ ...credForm, clientId: e.target.value })}
+                      />
+                      {selectedOAuthHint && (
+                        <a
+                          href={selectedOAuthHint.consoleUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-block mt-1 text-[11px] text-teal-700 hover:underline"
+                        >
+                          Open {selectedOAuthHint.label}
+                        </a>
+                      )}
+                    </div>
+                    <div>
+                      <label className={labelCls}>
+                        App Client Secret {selectedLive?.configuredFields.includes('clientSecret') ? '(saved)' : ''}
+                      </label>
+                      <input
+                        type="password"
+                        name={`oauth_app_secret_${selectedProvider.providerId}`}
+                        autoComplete="new-password"
+                        data-lpignore="true"
+                        className={inputCls}
+                        placeholder="App Client Secret"
+                        value={credForm.clientSecret}
+                        onChange={(e) => setCredForm({ ...credForm, clientSecret: e.target.value })}
+                      />
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <button type="button" disabled={busy} onClick={handleSaveCredentials} className={primaryBtnCls}>
+                        Save App Setup
+                      </button>
+                      {selectedLive?.configuredFields && selectedLive.configuredFields.length > 0 && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleDeleteCredentials(selectedProvider)}
+                          className={dangerBtnCls}
+                        >
+                          Delete Saved
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 
@@ -1006,51 +1604,15 @@ export function IntegrationsView({
             )}
 
             {actionSuccess && (
-              <p role="status" className="text-xs text-teal-900 bg-teal-50 border border-teal-200 rounded-md p-3">
+              <p role="status" className="text-xs text-emerald-900 bg-emerald-50 border border-emerald-200 rounded-md p-3">
                 {actionSuccess}
               </p>
             )}
 
-            <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-200">
-              <a
-                href={selectedProvider.officialDocsUrl}
-                target="_blank"
-                rel="noreferrer"
-                className="text-xs font-medium text-teal-700 hover:underline"
-              >
-                Open Provider Developer Docs
-              </a>
-              <div className="flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  onClick={() => setSelectedProvider(null)}
-                  className={secondaryBtnCls}
-                >
-                  Close
-                </button>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => handleTestLiveConnection(selectedProvider)}
-                  className={
-                    selectedProvider.supportsDirectOAuth && !isSelectedWpSelfHosted
-                      ? secondaryBtnCls
-                      : primaryBtnCls
-                  }
-                >
-                  {busy ? 'Checking…' : 'Test Live Connection'}
-                </button>
-                {selectedProvider.supportsDirectOAuth && !isSelectedWpSelfHosted && (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={handleStartOAuth}
-                    className={primaryBtnCls}
-                  >
-                    {busy ? 'Waiting for popup…' : 'Authorize with OAuth'}
-                  </button>
-                )}
-              </div>
+            <div className="flex justify-end pt-2 border-t border-slate-100">
+              <button type="button" onClick={() => setSelectedProvider(null)} className={secondaryBtnCls}>
+                Done
+              </button>
             </div>
           </div>
         )}
