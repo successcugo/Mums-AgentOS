@@ -61,12 +61,108 @@ async function executeWordPressTool(
   fields: VaultSecretFields,
   accountLabel: string,
 ): Promise<{ ok: boolean; notConfigured?: boolean; reason: string; data?: Record<string, unknown> }> {
+  const signal = AbortSignal.timeout(10_000);
+
+  // Branch A: Self-Hosted WordPress REST API (Application Password)
+  if (fields.wpSiteUrl && fields.wpUsername && fields.wpAppPassword) {
+    const safeSite = validateSafeStoreUrl(fields.wpSiteUrl);
+    if (!safeSite) {
+      return { ok: false, reason: 'Saved WordPress Site URL must be a public HTTPS URL.' };
+    }
+    const cleanPass = fields.wpAppPassword.replace(/\s+/g, '');
+    const basic = Buffer.from(`${fields.wpUsername.trim()}:${cleanPass}`, 'utf8').toString('base64');
+    const headers = {
+      Authorization: `Basic ${basic}`,
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+    };
+
+    if (toolName === 'agentos.wordpress.list_posts') {
+      const status = typeof args['status'] === 'string' ? args['status'] : 'publish,draft';
+      const url = new URL(`/wp-json/wp/v2/posts?per_page=20&status=${encodeURIComponent(status)}`, safeSite);
+      const resp = await fetch(url.toString(), { headers, signal });
+      if (!resp.ok) return { ok: false, reason: `Self-hosted WordPress returned HTTP ${resp.status}.` };
+      const list = (await resp.json()) as Array<{ id: number; title?: { rendered?: string }; status: string; link: string; date: string }>;
+      return {
+        ok: true,
+        reason: `Fetched posts from self-hosted WordPress (${safeSite.hostname}).`,
+        data: {
+          site: safeSite.hostname,
+          found: list.length,
+          posts: list.map((p) => ({ id: p.id, title: p.title?.rendered || '', status: p.status, url: p.link, date: p.date })),
+        },
+      };
+    }
+
+    if (toolName === 'agentos.wordpress.get_post') {
+      const postId = encodeURIComponent(String(args['postId'] || '').trim());
+      if (!postId) return { ok: false, reason: 'postId is required.' };
+      const url = new URL(`/wp-json/wp/v2/posts/${postId}`, safeSite);
+      const resp = await fetch(url.toString(), { headers, signal });
+      if (!resp.ok) return { ok: false, reason: `Self-hosted WordPress returned HTTP ${resp.status}.` };
+      const p = (await resp.json()) as { id: number; title?: { rendered?: string }; status: string; link: string; excerpt?: { rendered?: string }; date: string };
+      return {
+        ok: true,
+        reason: 'Fetched WordPress post.',
+        data: { id: p.id, title: p.title?.rendered || '', status: p.status, url: p.link, excerpt: p.excerpt?.rendered || '', date: p.date },
+      };
+    }
+
+    if (toolName === 'agentos.wordpress.create_draft') {
+      const title = String(args['title'] || '').trim();
+      if (!title) return { ok: false, reason: 'title is required.' };
+      const url = new URL('/wp-json/wp/v2/posts', safeSite);
+      const resp = await fetch(url.toString(), {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          title,
+          content: typeof args['content'] === 'string' ? args['content'] : '',
+          status: 'draft',
+        }),
+        signal,
+      });
+      if (!resp.ok) return { ok: false, reason: `WordPress draft creation failed (HTTP ${resp.status}).` };
+      const p = (await resp.json()) as { id: number; title?: { rendered?: string }; status: string; link: string };
+      return {
+        ok: true,
+        reason: 'Created WordPress draft post (not published publicly).',
+        data: { id: p.id, title: p.title?.rendered || title, status: p.status, url: p.link },
+      };
+    }
+
+    if (toolName === 'agentos.wordpress.update_draft') {
+      const postId = encodeURIComponent(String(args['postId'] || '').trim());
+      if (!postId) return { ok: false, reason: 'postId is required.' };
+      const body: Record<string, string> = { status: 'draft' };
+      if (typeof args['title'] === 'string') body.title = args['title'];
+      if (typeof args['content'] === 'string') body.content = args['content'];
+      const url = new URL(`/wp-json/wp/v2/posts/${postId}`, safeSite);
+      const resp = await fetch(url.toString(), {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(body),
+        signal,
+      });
+      if (!resp.ok) return { ok: false, reason: `WordPress draft update failed (HTTP ${resp.status}).` };
+      const p = (await resp.json()) as { id: number; title?: { rendered?: string }; status: string; link: string };
+      return {
+        ok: true,
+        reason: 'Updated WordPress draft post.',
+        data: { id: p.id, title: p.title?.rendered || '', status: p.status, url: p.link },
+      };
+    }
+
+    return { ok: false, reason: `WordPress handler not implemented for ${toolName}.` };
+  }
+
+  // Branch B: WordPress.com OAuth 2.0
   const accessToken = fields.oauthAccessToken;
   if (!accessToken) {
     return {
       ok: false,
       notConfigured: true,
-      reason: 'WordPress is not connected in your account vault. Open Integrations → WordPress → save Client ID/Secret and click Authorize with OAuth.',
+      reason: 'WordPress is not connected in your account vault. Open Integrations → WordPress → choose either Self-Hosted (Application Password) or WordPress.com (OAuth App).',
     };
   }
   const blogId = fields.metadata?.blogId;
@@ -77,7 +173,6 @@ async function executeWordPressTool(
       reason: 'WordPress.com connection is missing a target blogId. Reauthorize WordPress in Integrations.',
     };
   }
-  const signal = AbortSignal.timeout(10_000);
   const base = `https://public-api.wordpress.com/rest/v1.1/sites/${encodeURIComponent(blogId)}`;
   const authHeaders = { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' };
 

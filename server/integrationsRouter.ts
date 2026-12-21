@@ -452,11 +452,40 @@ async function testLiveProviderConnection(
     };
   }
 
+  if (provider.providerId === 'wordpress' && fields.wpSiteUrl && fields.wpUsername && fields.wpAppPassword) {
+    const safeSite = validateSafeStoreUrl(fields.wpSiteUrl);
+    if (!safeSite) {
+      return { ok: false, message: 'WordPress Site URL must be a public HTTPS URL (e.g. https://yourdomain.com).' };
+    }
+    const cleanPass = fields.wpAppPassword.replace(/\s+/g, '');
+    const basic = Buffer.from(`${fields.wpUsername.trim()}:${cleanPass}`, 'utf8').toString('base64');
+    const endpoint = new URL('/wp-json/wp/v2/users/me', safeSite);
+    const resp = await fetch(endpoint.toString(), {
+      headers: { Authorization: `Basic ${basic}`, Accept: 'application/json' },
+      signal,
+    });
+    if (!resp.ok) {
+      return {
+        ok: false,
+        message: `WordPress rejected Application Password (HTTP ${resp.status}). Verify your Site URL, WordPress Username, and Application Password (from WP Admin → Users → Profile → Application Passwords).`,
+      };
+    }
+    const me = (await resp.json()) as { name?: string; slug?: string };
+    return {
+      ok: true,
+      accountLabel: `${me.name || fields.wpUsername} @ ${safeSite.hostname}`,
+      message: `Verified self-hosted WordPress REST API on ${safeSite.hostname}.`,
+    };
+  }
+
   const accessToken = fields.oauthAccessToken || '';
   if (!accessToken) {
     return {
       ok: false,
-      message: `Save your ${provider.providerName} Client ID & Client Secret, then click Authorize with OAuth.`,
+      message:
+        provider.providerId === 'wordpress'
+          ? 'Save either your WordPress.com OAuth App ID/Secret (and click Authorize with OAuth), OR save your Self-Hosted WordPress Site URL, Username, and Application Password.'
+          : `Save your ${provider.providerName} Developer OAuth Client ID & Client Secret (NOT your email/password), then click Authorize with OAuth.`,
     };
   }
 
@@ -575,6 +604,13 @@ export function createIntegrationsRouter(): Router {
       const hasOAuthPair = Boolean(
         s?.configuredFields.includes('clientId') && s?.configuredFields.includes('clientSecret'),
       );
+      const hasSelfHostedWp =
+        entry.providerId === 'wordpress' &&
+        Boolean(
+          s?.configuredFields.includes('wpSiteUrl') &&
+            s?.configuredFields.includes('wpUsername') &&
+            s?.configuredFields.includes('wpAppPassword'),
+        );
       const hasApiCreds =
         entry.providerId === 'woocommerce'
           ? Boolean(
@@ -585,8 +621,12 @@ export function createIntegrationsRouter(): Router {
           : Boolean(s?.configuredFields.includes('apiKey'));
 
       statuses[entry.providerId] = {
-        envConfigured: entry.supportsDirectOAuth ? hasOAuthPair : hasApiCreds,
-        connected: Boolean(s?.oauthConnected || (!entry.supportsDirectOAuth && hasApiCreds && s?.lastVerifiedAt)),
+        envConfigured: entry.supportsDirectOAuth ? (hasOAuthPair || hasSelfHostedWp) : hasApiCreds,
+        connected: Boolean(
+          s?.oauthConnected ||
+            (hasSelfHostedWp && s?.lastVerifiedAt) ||
+            (!entry.supportsDirectOAuth && hasApiCreds && s?.lastVerifiedAt),
+        ),
         configuredFields: s?.configuredFields || [],
         clientIdPreview: s?.clientIdPreview || null,
         storeUrl: s?.storeUrl || null,
@@ -638,7 +678,34 @@ export function createIntegrationsRouter(): Router {
         res.status(400).json({
           error: 'provider_not_configured',
           callbackUrl,
-          message: `Enter and save your ${provider.providerName} Client ID and Client Secret first.`,
+          message: `Enter and save your ${provider.providerName} Developer OAuth Client ID and Client Secret first.`,
+        });
+        return;
+      }
+
+      if (creds.clientId.includes('@')) {
+        res.status(400).json({
+          error: 'invalid_client_id',
+          message: 'Saved Client ID looks like an email address. Replace it with a real OAuth App Client ID from the provider’s Developer Console (NOT your login email/password).',
+        });
+        return;
+      }
+
+      if (
+        (providerId === 'google_workspace' || providerId === 'youtube') &&
+        !creds.clientId.endsWith('.apps.googleusercontent.com')
+      ) {
+        res.status(400).json({
+          error: 'invalid_client_id',
+          message: 'Google OAuth Client ID must end with ".apps.googleusercontent.com". Create a Web OAuth Client in Google Cloud Console → APIs & Services → Credentials.',
+        });
+        return;
+      }
+
+      if (providerId === 'wordpress' && !/^\d+$/.test(creds.clientId)) {
+        res.status(400).json({
+          error: 'invalid_client_id',
+          message: 'WordPress.com OAuth Client ID must be a numeric App ID from developer.wordpress.com/apps/. For self-hosted WordPress sites, use the "Self-Hosted (App Password)" tab.',
         });
         return;
       }

@@ -10,6 +10,9 @@ export interface VaultSecretFields {
   consumerKey?: string;
   consumerSecret?: string;
   storeUrl?: string;
+  wpSiteUrl?: string;
+  wpUsername?: string;
+  wpAppPassword?: string;
   oauthAccessToken?: string;
   oauthRefreshToken?: string;
   metadata?: Record<string, string>;
@@ -140,6 +143,9 @@ function computeConfiguredFields(fields: VaultSecretFields): string[] {
   if (fields.consumerKey?.trim()) out.push('consumerKey');
   if (fields.consumerSecret?.trim()) out.push('consumerSecret');
   if (fields.storeUrl?.trim()) out.push('storeUrl');
+  if (fields.wpSiteUrl?.trim()) out.push('wpSiteUrl');
+  if (fields.wpUsername?.trim()) out.push('wpUsername');
+  if (fields.wpAppPassword?.trim()) out.push('wpAppPassword');
   if (fields.oauthAccessToken?.trim()) out.push('oauthAccessToken');
   if (fields.oauthRefreshToken?.trim()) out.push('oauthRefreshToken');
   return out.slice(0, 20);

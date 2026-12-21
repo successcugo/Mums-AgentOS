@@ -16,8 +16,34 @@ const SaveCredentialSchema = z.object({
   consumerKey: z.string().max(400).optional(),
   consumerSecret: z.string().max(600).optional(),
   storeUrl: z.string().max(400).optional(),
+  wpSiteUrl: z.string().max(400).optional(),
+  wpUsername: z.string().max(160).optional(),
+  wpAppPassword: z.string().max(200).optional(),
   accountLabel: z.string().max(160).optional(),
 });
+
+function validateOAuthClientIdFormat(providerId: string, clientIdRaw: string): string | null {
+  const clientId = clientIdRaw.trim();
+  if (!clientId) return null;
+
+  if (clientId.includes('@')) {
+    return 'OAuth Client ID must NOT be your email address. Enter the developer App Client ID from the provider’s Developer Console (never your login email or password).';
+  }
+
+  if (providerId === 'google_workspace' || providerId === 'youtube') {
+    if (!clientId.endsWith('.apps.googleusercontent.com')) {
+      return 'Google OAuth Client ID must end with ".apps.googleusercontent.com". Create an OAuth 2.0 Web Client in Google Cloud Console → APIs & Services → Credentials.';
+    }
+  }
+
+  if (providerId === 'wordpress') {
+    if (!/^\d+$/.test(clientId)) {
+      return 'WordPress.com OAuth Client ID must be a numeric App ID from developer.wordpress.com/apps/. For self-hosted WordPress, switch to the "Self-Hosted (App Password)" tab.';
+    }
+  }
+
+  return null;
+}
 
 export function createVaultRouter(): Router {
   const router = Router();
@@ -58,11 +84,29 @@ export function createVaultRouter(): Router {
       return;
     }
 
+    if (parsed.data.clientId && parsed.data.clientId.trim()) {
+      const errMsg = validateOAuthClientIdFormat(providerId, parsed.data.clientId);
+      if (errMsg) {
+        res.status(400).json({ error: 'invalid_client_id', message: errMsg });
+        return;
+      }
+    }
+
     if (parsed.data.storeUrl && parsed.data.storeUrl.trim()) {
       if (!validateSafeStoreUrl(parsed.data.storeUrl)) {
         res.status(400).json({
           error: 'invalid_store_url',
           message: 'Store URL must be a public HTTPS URL (no localhost or private IPs).',
+        });
+        return;
+      }
+    }
+
+    if (parsed.data.wpSiteUrl && parsed.data.wpSiteUrl.trim()) {
+      if (!validateSafeStoreUrl(parsed.data.wpSiteUrl)) {
+        res.status(400).json({
+          error: 'invalid_wp_site_url',
+          message: 'WordPress Site URL must be a public HTTPS URL (e.g. https://yourdomain.com).',
         });
         return;
       }
@@ -77,6 +121,9 @@ export function createVaultRouter(): Router {
           consumerKey: parsed.data.consumerKey,
           consumerSecret: parsed.data.consumerSecret,
           storeUrl: parsed.data.storeUrl,
+          wpSiteUrl: parsed.data.wpSiteUrl,
+          wpUsername: parsed.data.wpUsername,
+          wpAppPassword: parsed.data.wpAppPassword,
         },
         accountLabel: parsed.data.accountLabel,
       });

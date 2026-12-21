@@ -34,6 +34,45 @@ interface LiveStatusItem {
   callbackUrl: string | null;
 }
 
+const OAUTH_SETUP_HINTS: Record<string, { label: string; formatHint: string; consoleUrl: string; extraTip: string }> = {
+  google_workspace: {
+    label: 'Google Cloud Console → APIs & Services → Credentials',
+    formatHint: 'Must end with .apps.googleusercontent.com (OAuth 2.0 Web application Client ID).',
+    consoleUrl: 'https://console.cloud.google.com/apis/credentials',
+    extraTip: 'Enable Google Drive API, Google Docs API, and Google Calendar API. If your OAuth consent screen is in Testing mode, add your Google account email under Test users.',
+  },
+  youtube: {
+    label: 'Google Cloud Console → APIs & Services → Credentials',
+    formatHint: 'Must end with .apps.googleusercontent.com (OAuth 2.0 Web application Client ID).',
+    consoleUrl: 'https://console.cloud.google.com/apis/credentials',
+    extraTip: 'Enable YouTube Data API v3 and YouTube Analytics API. If your OAuth consent screen is in Testing mode, add your Google account email under Test users.',
+  },
+  wordpress: {
+    label: 'WordPress.com Developer Apps (hosted .wordpress.com sites only)',
+    formatHint: 'Must be a numeric App ID (digits only, e.g. 123456).',
+    consoleUrl: 'https://developer.wordpress.com/apps/',
+    extraTip: 'If your site runs on your own domain/host (self-hosted WordPress), switch to the "Self-Hosted (App Password)" tab instead.',
+  },
+  github: {
+    label: 'GitHub → Settings → Developer settings → OAuth Apps',
+    formatHint: 'Paste the OAuth App Client ID (e.g. Ov23li... or 20-char hex string).',
+    consoleUrl: 'https://github.com/settings/developers',
+    extraTip: 'Register the exact Authorization callback URL shown above inside your GitHub OAuth App settings.',
+  },
+  notion: {
+    label: 'Notion → My Integrations → Public Integration',
+    formatHint: 'Paste the OAuth Client ID from your Notion Public Integration settings.',
+    consoleUrl: 'https://www.notion.so/my-integrations',
+    extraTip: 'Set the integration type to Public and add the exact Redirect URI shown above.',
+  },
+  slack: {
+    label: 'Slack API → Your Apps → Basic Information',
+    formatHint: 'Paste the numeric Client ID from App Credentials.',
+    consoleUrl: 'https://api.slack.com/apps',
+    extraTip: 'Add the exact Redirect URL shown above under OAuth & Permissions.',
+  },
+};
+
 export function IntegrationsView({
   uid,
   workspaceId,
@@ -59,6 +98,8 @@ export function IntegrationsView({
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
   const [liveStatuses, setLiveStatuses] = useState<Record<string, LiveStatusItem>>({});
+  const [wpMode, setWpMode] = useState<'self_hosted' | 'wpcom_oauth'>('self_hosted');
+  const [copiedCallback, setCopiedCallback] = useState(false);
 
   // Per-provider credential form fields (saved encrypted to users/{uid}/credentials/{providerId})
   const [credForm, setCredForm] = useState({
@@ -68,6 +109,9 @@ export function IntegrationsView({
     storeUrl: '',
     consumerKey: '',
     consumerSecret: '',
+    wpSiteUrl: '',
+    wpUsername: '',
+    wpAppPassword: '',
   });
 
   const popupRef = useRef<Window | null>(null);
@@ -178,9 +222,17 @@ export function IntegrationsView({
   const openConnect = (entry: ProviderCatalogEntry) => {
     setActionError(null);
     setActionSuccess(null);
+    setCopiedCallback(false);
     const existing = getConn(entry.providerId);
     const live = liveStatuses[entry.providerId];
     setSelectedProjectIds(existing?.projectIds || []);
+    if (entry.providerId === 'wordpress') {
+      const fields = live?.configuredFields || [];
+      const hasSelfHosted =
+        fields.includes('wpAppPassword') || fields.includes('wpSiteUrl') || fields.includes('wpUsername');
+      const hasOAuth = fields.includes('clientId') || fields.includes('clientSecret');
+      setWpMode(hasSelfHosted || !hasOAuth ? 'self_hosted' : 'wpcom_oauth');
+    }
     setCredForm({
       clientId: '',
       clientSecret: '',
@@ -188,8 +240,21 @@ export function IntegrationsView({
       storeUrl: live?.storeUrl || '',
       consumerKey: '',
       consumerSecret: '',
+      wpSiteUrl: '',
+      wpUsername: '',
+      wpAppPassword: '',
     });
     setSelectedProvider(entry);
+  };
+
+  const handleCopyCallback = async (url: string) => {
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedCallback(true);
+      window.setTimeout(() => setCopiedCallback(false), 2000);
+    } catch {
+      setCopiedCallback(false);
+    }
   };
 
   const handleSaveCredentials = async () => {
@@ -198,11 +263,55 @@ export function IntegrationsView({
     setActionError(null);
     setActionSuccess(null);
     try {
+      const isWpSelfHosted = selectedProvider.providerId === 'wordpress' && wpMode === 'self_hosted';
       const headers = await authHeaders();
       const body: Record<string, string> = {};
-      if (selectedProvider.supportsDirectOAuth) {
-        if (credForm.clientId.trim()) body.clientId = credForm.clientId.trim();
-        if (credForm.clientSecret.trim()) body.clientSecret = credForm.clientSecret.trim();
+
+      if (isWpSelfHosted) {
+        const site = credForm.wpSiteUrl.trim();
+        const user = credForm.wpUsername.trim();
+        const pass = credForm.wpAppPassword.trim();
+        if (site) {
+          if (!/^https:\/\/.+/i.test(site)) {
+            setActionError('WordPress Site URL must start with https:// (e.g. https://yourdomain.com).');
+            setBusy(false);
+            return;
+          }
+          body.wpSiteUrl = site;
+        }
+        if (user) body.wpUsername = user;
+        if (pass) body.wpAppPassword = pass;
+      } else if (selectedProvider.supportsDirectOAuth) {
+        const cid = credForm.clientId.trim();
+        const csec = credForm.clientSecret.trim();
+        if (cid) {
+          if (cid.includes('@')) {
+            setActionError(
+              'Do NOT enter your email address as the OAuth Client ID. Paste the Developer App Client ID from the provider console.',
+            );
+            setBusy(false);
+            return;
+          }
+          if (
+            (selectedProvider.providerId === 'google_workspace' || selectedProvider.providerId === 'youtube') &&
+            !cid.endsWith('.apps.googleusercontent.com')
+          ) {
+            setActionError(
+              'Google OAuth Client ID must end with ".apps.googleusercontent.com". Create a Web application OAuth Client in Google Cloud Console → APIs & Services → Credentials.',
+            );
+            setBusy(false);
+            return;
+          }
+          if (selectedProvider.providerId === 'wordpress' && !/^\d+$/.test(cid)) {
+            setActionError(
+              'WordPress.com OAuth Client ID must be a numeric App ID from developer.wordpress.com/apps/. For self-hosted WordPress sites, switch to the "Self-Hosted (App Password)" tab.',
+            );
+            setBusy(false);
+            return;
+          }
+          body.clientId = cid;
+        }
+        if (csec) body.clientSecret = csec;
       } else if (selectedProvider.providerId === 'woocommerce') {
         if (credForm.storeUrl.trim()) body.storeUrl = credForm.storeUrl.trim();
         if (credForm.consumerKey.trim()) body.consumerKey = credForm.consumerKey.trim();
@@ -236,11 +345,14 @@ export function IntegrationsView({
         storeUrl: body.storeUrl || credForm.storeUrl,
         consumerKey: '',
         consumerSecret: '',
+        wpSiteUrl: body.wpSiteUrl || credForm.wpSiteUrl,
+        wpUsername: body.wpUsername || credForm.wpUsername,
+        wpAppPassword: '',
       });
       await fetchLiveStatuses();
       setActionSuccess(
-        selectedProvider.supportsDirectOAuth
-          ? `Saved ${selectedProvider.providerName} credentials encrypted to your Firestore account. You can now click Authorize with OAuth.`
+        selectedProvider.supportsDirectOAuth && !isWpSelfHosted
+          ? `Saved ${selectedProvider.providerName} developer credentials encrypted to your Firestore account. Click Authorize with OAuth next.`
           : `Saved ${selectedProvider.providerName} credentials encrypted to your Firestore account. Click Test Live Connection to verify.`,
       );
     } catch (err) {
@@ -425,6 +537,13 @@ export function IntegrationsView({
   };
 
   const selectedLive = selectedProvider ? liveStatuses[selectedProvider.providerId] : undefined;
+  const isSelectedWpSelfHosted = selectedProvider?.providerId === 'wordpress' && wpMode === 'self_hosted';
+  const selectedOAuthHint = selectedProvider ? OAUTH_SETUP_HINTS[selectedProvider.providerId] : undefined;
+  const selectedCallbackUrl =
+    selectedProvider && selectedProvider.callbackPath
+      ? selectedLive?.callbackUrl ||
+        (runtime?.appBaseUrl || window.location.origin) + selectedProvider.callbackPath
+      : '';
 
   return (
     <div className="space-y-6">
@@ -488,7 +607,11 @@ export function IntegrationsView({
                     <MetaRow
                       items={[
                         entry.category,
-                        entry.supportsDirectOAuth ? 'OAuth popup' : 'API key',
+                        entry.providerId === 'wordpress' && live?.configuredFields.includes('wpAppPassword')
+                          ? 'App password'
+                          : entry.supportsDirectOAuth
+                            ? 'OAuth popup'
+                            : 'API key',
                         credsSaved ? 'Saved in Firestore' : 'Not configured',
                       ]}
                     />
@@ -559,12 +682,53 @@ export function IntegrationsView({
               <p className="text-xs text-slate-600">{selectedProvider.setupSummary}</p>
             </div>
 
-            {selectedProvider.callbackPath && (
+            {selectedProvider.providerId === 'wordpress' && (
+              <div className="flex border border-slate-200 rounded-md overflow-hidden text-xs font-medium">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWpMode('self_hosted');
+                    setActionError(null);
+                  }}
+                  className={`flex-1 py-2 px-3 transition-colors ${
+                    wpMode === 'self_hosted'
+                      ? 'bg-slate-900 text-white'
+                      : 'bg-white text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  Self-Hosted (App Password)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWpMode('wpcom_oauth');
+                    setActionError(null);
+                  }}
+                  className={`flex-1 py-2 px-3 border-l border-slate-200 transition-colors ${
+                    wpMode === 'wpcom_oauth'
+                      ? 'bg-slate-900 text-white'
+                      : 'bg-white text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  WordPress.com (OAuth App)
+                </button>
+              </div>
+            )}
+
+            {selectedProvider.callbackPath && !isSelectedWpSelfHosted && (
               <div>
-                <p className="text-xs font-medium text-slate-700 mb-1">Exact Callback URL to Register</p>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <p className="text-xs font-medium text-slate-700">Exact Callback URL to Register</p>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyCallback(selectedCallbackUrl)}
+                    className="text-xs font-medium text-teal-700 hover:underline"
+                  >
+                    {copiedCallback ? 'Copied' : 'Copy URL'}
+                  </button>
+                </div>
                 <p className="font-mono text-xs bg-slate-100 border border-slate-200 rounded-md p-2.5 break-all text-slate-800">
-                  {selectedLive?.callbackUrl ||
-                    (runtime?.appBaseUrl || window.location.origin) + selectedProvider.callbackPath}
+                  {selectedCallbackUrl}
                 </p>
               </div>
             )}
@@ -580,18 +744,126 @@ export function IntegrationsView({
                 )}
               </div>
 
-              {selectedProvider.supportsDirectOAuth && (
+              {isSelectedWpSelfHosted && (
                 <>
+                  <p className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-md p-2.5">
+                    For self-hosted WordPress sites on your own domain. In WP Admin, go to{' '}
+                    <span className="font-medium text-slate-800">Users → Profile → Application Passwords</span>, create a
+                    password named <span className="font-mono">AgentOS</span>, and paste it below.
+                  </p>
+                  <div>
+                    <label className={labelCls}>
+                      WordPress Site URL (HTTPS){' '}
+                      {selectedLive?.configuredFields.includes('wpSiteUrl') ? '(saved)' : ''}
+                    </label>
+                    <input
+                      name="wp_self_hosted_site_url"
+                      autoComplete="off"
+                      spellCheck={false}
+                      data-lpignore="true"
+                      data-1p-ignore="true"
+                      className={inputCls}
+                      placeholder="https://yourdomain.com"
+                      value={credForm.wpSiteUrl}
+                      onChange={(e) => setCredForm({ ...credForm, wpSiteUrl: e.target.value })}
+                    />
+                  </div>
+                  <div>
+                    <label className={labelCls}>
+                      WordPress Username{' '}
+                      {selectedLive?.configuredFields.includes('wpUsername') ? '(saved)' : ''}
+                    </label>
+                    <input
+                      name="wp_self_hosted_username"
+                      autoComplete="off"
+                      spellCheck={false}
+                      data-lpignore="true"
+                      data-1p-ignore="true"
+                      className={inputCls}
+                      placeholder="Your WP admin/editor username"
+                      value={credForm.wpUsername}
+                      onChange={(e) => setCredForm({ ...credForm, wpUsername: e.target.value })}
+                    />
+                  </div>
+                  <div>
+                    <label className={labelCls}>
+                      Application Password{' '}
+                      {selectedLive?.configuredFields.includes('wpAppPassword') ? '(saved & encrypted)' : ''}
+                    </label>
+                    <input
+                      type="password"
+                      name="wp_self_hosted_app_password"
+                      autoComplete="new-password"
+                      data-lpignore="true"
+                      data-1p-ignore="true"
+                      className={inputCls}
+                      placeholder="xxxx xxxx xxxx xxxx xxxx xxxx (leave blank to keep existing)"
+                      value={credForm.wpAppPassword}
+                      onChange={(e) => setCredForm({ ...credForm, wpAppPassword: e.target.value })}
+                    />
+                  </div>
+                </>
+              )}
+
+              {selectedProvider.supportsDirectOAuth && !isSelectedWpSelfHosted && (
+                <>
+                  <div className="p-2.5 bg-amber-50 border border-amber-200 rounded-md text-xs text-amber-900 space-y-1">
+                    <p className="font-semibold">
+                      Do NOT enter your email address or login password here.
+                    </p>
+                    <p>
+                      Enter the Developer OAuth App Client ID and Client Secret from{' '}
+                      {selectedOAuthHint ? (
+                        <a
+                          href={selectedOAuthHint.consoleUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="underline font-medium"
+                        >
+                          {selectedOAuthHint.label}
+                        </a>
+                      ) : (
+                        'the provider developer console'
+                      )}
+                      .
+                    </p>
+                    {selectedOAuthHint?.extraTip && (
+                      <p className="text-amber-800">{selectedOAuthHint.extraTip}</p>
+                    )}
+                  </div>
+
+                  {selectedLive?.clientIdPreview?.includes('@') && (
+                    <div className="p-2.5 bg-red-50 border border-red-200 rounded-md text-xs text-red-800">
+                      Your currently saved Client ID looks like an email address ({selectedLive.clientIdPreview}). Click{' '}
+                      <span className="font-semibold">Delete Saved Keys</span> below or paste a real Developer App
+                      Client ID to replace it.
+                    </div>
+                  )}
+
                   <div>
                     <label className={labelCls}>
                       OAuth Client ID {selectedLive?.clientIdPreview ? `(saved: ${selectedLive.clientIdPreview})` : ''}
                     </label>
                     <input
+                      name={`oauth_app_client_id_${selectedProvider.providerId}`}
+                      autoComplete="off"
+                      spellCheck={false}
+                      data-lpignore="true"
+                      data-1p-ignore="true"
                       className={inputCls}
-                      placeholder="Paste Client ID (leave blank to keep existing)"
+                      placeholder={
+                        selectedProvider.providerId === 'google_workspace' || selectedProvider.providerId === 'youtube'
+                          ? '123456789-abc.apps.googleusercontent.com'
+                          : selectedProvider.providerId === 'wordpress'
+                            ? 'Numeric App ID (e.g. 123456)'
+                            : 'Paste Developer App Client ID (not your email)'
+                      }
                       value={credForm.clientId}
                       onChange={(e) => setCredForm({ ...credForm, clientId: e.target.value })}
                     />
+                    {selectedOAuthHint?.formatHint && (
+                      <p className="mt-1 text-xs text-slate-500">{selectedOAuthHint.formatHint}</p>
+                    )}
                   </div>
                   <div>
                     <label className={labelCls}>
@@ -599,9 +871,12 @@ export function IntegrationsView({
                     </label>
                     <input
                       type="password"
-                      autoComplete="off"
+                      name={`oauth_app_secret_${selectedProvider.providerId}`}
+                      autoComplete="new-password"
+                      data-lpignore="true"
+                      data-1p-ignore="true"
                       className={inputCls}
-                      placeholder="Paste Client Secret (leave blank to keep existing)"
+                      placeholder="Paste Developer App Client Secret (leave blank to keep existing)"
                       value={credForm.clientSecret}
                       onChange={(e) => setCredForm({ ...credForm, clientSecret: e.target.value })}
                     />
@@ -614,6 +889,11 @@ export function IntegrationsView({
                   <div>
                     <label className={labelCls}>WooCommerce Store URL (HTTPS)</label>
                     <input
+                      name="woo_store_url"
+                      autoComplete="off"
+                      spellCheck={false}
+                      data-lpignore="true"
+                      data-1p-ignore="true"
                       className={inputCls}
                       placeholder="https://yourstore.com"
                       value={credForm.storeUrl}
@@ -626,7 +906,10 @@ export function IntegrationsView({
                     </label>
                     <input
                       type="password"
-                      autoComplete="off"
+                      name="woo_consumer_key"
+                      autoComplete="new-password"
+                      data-lpignore="true"
+                      data-1p-ignore="true"
                       className={inputCls}
                       placeholder="ck_... (leave blank to keep existing)"
                       value={credForm.consumerKey}
@@ -639,7 +922,10 @@ export function IntegrationsView({
                     </label>
                     <input
                       type="password"
-                      autoComplete="off"
+                      name="woo_consumer_secret"
+                      autoComplete="new-password"
+                      data-lpignore="true"
+                      data-1p-ignore="true"
                       className={inputCls}
                       placeholder="cs_... (leave blank to keep existing)"
                       value={credForm.consumerSecret}
@@ -657,7 +943,10 @@ export function IntegrationsView({
                   </label>
                   <input
                     type="password"
-                    autoComplete="off"
+                    name={`api_key_${selectedProvider.providerId}`}
+                    autoComplete="new-password"
+                    data-lpignore="true"
+                    data-1p-ignore="true"
                     className={inputCls}
                     placeholder="Paste API key (leave blank to keep existing)"
                     value={credForm.apiKey}
@@ -743,11 +1032,15 @@ export function IntegrationsView({
                   type="button"
                   disabled={busy}
                   onClick={() => handleTestLiveConnection(selectedProvider)}
-                  className={secondaryBtnCls}
+                  className={
+                    selectedProvider.supportsDirectOAuth && !isSelectedWpSelfHosted
+                      ? secondaryBtnCls
+                      : primaryBtnCls
+                  }
                 >
                   {busy ? 'Checking…' : 'Test Live Connection'}
                 </button>
-                {selectedProvider.supportsDirectOAuth && (
+                {selectedProvider.supportsDirectOAuth && !isSelectedWpSelfHosted && (
                   <button
                     type="button"
                     disabled={busy}
